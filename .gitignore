@@ -10,3 +10,5 @@ dist/
 /mcp/
 /update/
 /settings.json
+/.electron/
+/live/

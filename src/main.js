@@ -8,7 +8,12 @@ const fs = require('fs');
 const dataDir = process.env.MINDVIEW_DATA_DIR ? path.resolve(process.env.MINDVIEW_DATA_DIR) // for tests: two copies side by side
   : app.isPackaged ? path.join(app.getPath('documents'), 'Mindview')
   : path.resolve(__dirname, '..');
-if (process.env.MINDVIEW_DATA_DIR) app.setPath('userData', path.join(dataDir, '.electron'));
+if (process.env.MINDVIEW_DATA_DIR || !app.isPackaged) app.setPath('userData', path.join(dataDir, '.electron')); // its own browser data, so it runs beside an installed Mindview
+// One Mindview at a time per data folder: two copies would each save their own version of the same files and lose
+// each other's changes. Opening it again brings up the window that is already open.
+const firstCopy = app.requestSingleInstanceLock();
+if (!firstCopy) app.exit(0);
+app.on('second-instance', () => { if (!win || win.isDestroyed()) return; if (win.isMinimized()) win.restore(); win.show(); win.focus(); });
 const projectsDir = path.join(dataDir, 'projects');
 const backupDir = path.join(dataDir, 'backups');
 const settingsFile = path.join(dataDir, 'settings.json');
@@ -635,6 +640,7 @@ ipcMain.handle('app:checkUpdate', () => checkUpdate());
 ipcMain.on('app:restart', () => { app.relaunch(); app.quit(); }); // the waiting update is put in place on the way out (will-quit)
 
 app.whenReady().then(() => {
+  if (!firstCopy) return;
   if (applyUpdate()) { app.relaunch(); app.exit(0); return; } // a waiting update: start again as the new version
   Menu.setApplicationMenu(null);
   try { fs.mkdirSync(dataDir, { recursive: true }); importPortableData(); } catch (e) { console.error('import failed', e); }
@@ -647,4 +653,4 @@ app.whenReady().then(() => {
 });
 
 app.on('window-all-closed', () => app.quit());
-app.on('will-quit', () => { applyUpdate(); });
+app.on('will-quit', () => { if (firstCopy) applyUpdate(); });
