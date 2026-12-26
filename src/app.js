@@ -30,18 +30,22 @@ const store = host ? {
   saveSync: (id, t) => host.saveSync(id, t),
   create: name => host.createProject(name),
   remove: id => host.deleteProject(id),
+  archived: () => host.listArchived(),
+  archive: id => host.archiveProject(id),
+  restore: id => host.restoreProject(id),
   settings: () => host.getSettings() || {},
   setSettings: patch => host.setSettings(patch),
 } : (() => {
-  const key = id => 'nc-project:' + id;
+  const key = id => 'nc-project:' + id, akey = id => 'nc-archive:' + id;
+  const move = (from, to) => { const t = localStorage.getItem(from); if (t === null || localStorage.getItem(to) !== null) return false; localStorage.setItem(to, t); localStorage.removeItem(from); return true; };
   const S = () => JSON.parse(localStorage.getItem('nc-settings') || '{}');
   const api = {
-    list() {
+    list(prefix = 'nc-project:') {
       const out = [];
       for (let i = 0; i < localStorage.length; i++) {
         const k = localStorage.key(i);
-        if (!k.startsWith('nc-project:')) continue;
-        try { const d = JSON.parse(localStorage.getItem(k)); out.push({ id: k.slice(11), name: d.name || k.slice(11), notes: Object.keys(d.nodes || {}).length, updated: d.updated || 0 }); } catch {}
+        if (!k.startsWith(prefix)) continue;
+        try { const d = JSON.parse(localStorage.getItem(k)); const id = k.slice(prefix.length); out.push({ id, name: d.name || id, notes: Object.keys(d.nodes || {}).length, updated: d.updated || 0 }); } catch {}
       }
       return out.sort((a, b) => b.updated - a.updated);
     },
@@ -50,11 +54,14 @@ const store = host ? {
     saveSync: (id, t) => localStorage.setItem(key(id), t),
     create(name) {
       let base = String(name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'project', id = base, i = 2;
-      while (localStorage.getItem(key(id))) id = `${base}-${i++}`;
+      while (localStorage.getItem(key(id)) || localStorage.getItem(akey(id))) id = `${base}-${i++}`;
       localStorage.setItem(key(id), JSON.stringify({ version: 1, name, view: { x: 0, y: 0, k: 1 }, nodes: {} }));
       return id;
     },
     remove: id => { localStorage.removeItem(key(id)); return true; },
+    archived: () => api.list('nc-archive:'),
+    archive: id => move(key(id), akey(id)),
+    restore: id => move(akey(id), key(id)),
     settings: S,
     setSettings: patch => localStorage.setItem('nc-settings', JSON.stringify(Object.assign(S(), patch))),
   };
@@ -1483,7 +1490,10 @@ function openNoteLink(id) {
   const m = /^mindview:\/\/([^/]+)\/(.+)$/i.exec(n.url);
   if (m) { // a shortcut to another note: bring it into focus (switching project if it lives in another one)
     const pid = decodeURIComponent(m[1]), nid = m[2];
-    if (host && pid !== currentId && store.list().some(p => p.id === pid)) openProject(pid);
+    if (host && pid !== currentId) {
+      if (store.list().some(p => p.id === pid)) openProject(pid);
+      else if (store.archived().some(p => p.id === pid)) { toast('That project is archived', 'Restore', () => restoreProject(pid)); return true; }
+    }
     if (N(nid)) { select(nid); focusBranch(nid); } else if (SEC(nid)) focusSection(nid); else toast('The linked note no longer exists');
     return true;
   }
@@ -3289,17 +3299,36 @@ function renameProjectInline() {
 
 /* project menu */
 const menu = $('#project-menu');
-let menuMode = null; // null | 'new' | 'delete'
+const ARCHIVE_ICON = '<svg viewBox="0 0 20 20"><path d="M3.500 4.500h13v3h-13zM4.500 7.500v8h11v-8M8 10.500h4"/></svg>';
+let menuMode = null; // null | 'new' | 'delete' | 'archive' (the archived projects)
 let menuTarget = null; // the project a delete is about
 function openMenu() { menuMode = null; paintMenu(); menu.hidden = false; $('#project-btn').classList.add('open'); }
 function closeMenu() { menu.hidden = true; menuMode = null; $('#project-btn').classList.remove('open'); }
 function esc(t) { return String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+function archiveProject(id) {
+  const wasOpen = id === currentId, p = store.list().find(o => o.id === id), next = store.list().find(o => o.id !== id);
+  if (!p || !next) return;
+  if (wasOpen) { if (editingSection) finishSectionLabel(true); flushForShare(); }
+  if (!store.archive(id)) { toast('Could not archive the project'); return; }
+  if (wasOpen) { currentId = null; openProject(next.id); }
+  paintMenu();
+  toast('Project archived', 'Undo', () => restoreProject(id, wasOpen));
+}
+function restoreProject(id, open = true) {
+  if (!store.restore(id)) { toast('Could not restore the project'); return; }
+  if (open) { openProject(id); closeMenu(); } else if (!menu.hidden) paintMenu();
+}
+function paintArchive(list) {
+  menu.innerHTML = '<button class="pm-act" data-act="cancel"><span class="pm-ic">‹</span>Archive</button><div class="pm-sep"></div><div class="pm-list">' +
+    list.map(p => `<div class="pm-row pm-archived"><span class="pm-name">${esc(p.name)}</span><button class="pm-ok" data-restore="${esc(p.id)}">Restore</button></div>`).join('') + '</div>';
+}
 function paintMenu() {
-  const list = store.list();
+  const list = store.list(), archived = store.archived();
+  if (menuMode === 'archive' && archived.length) { paintArchive(archived); return; }
   let html = '<div class="pm-label">Projects</div><div class="pm-list">';
   for (const p of list) {
     html += `<div class="pm-row"><button class="pm-item${p.id === currentId ? ' current' : ''}" data-open="${esc(p.id)}">
-      <span class="pm-dot"></span><span class="pm-name">${esc(p.name)}</span></button>${list.length > 1 ? `<button class="pm-trash" data-trash="${esc(p.id)}" aria-label="Delete ${esc(p.name)}"><svg viewBox="0 0 20 20"><path d="M4 6h12M8 6V4h4v2M6 6l.7 10h6.6L14 6M8.500 9v4M11.500 9v4"/></svg></button>` : ''}</div>`;
+      <span class="pm-dot"></span><span class="pm-name">${esc(p.name)}</span></button>${list.length > 1 ? `<button class="pm-trash pm-archive" data-archive="${esc(p.id)}" aria-label="Archive ${esc(p.name)}">${ARCHIVE_ICON}</button><button class="pm-trash" data-trash="${esc(p.id)}" aria-label="Delete ${esc(p.name)}"><svg viewBox="0 0 20 20"><path d="M4 6h12M8 6V4h4v2M6 6l.7 10h6.6L14 6M8.500 9v4M11.500 9v4"/></svg></button>` : ''}</div>`;
   }
   html += '</div><div class="pm-sep"></div>';
   if (menuMode === 'new' || menuMode === 'rename') {
@@ -3312,6 +3341,7 @@ function paintMenu() {
       <button class="pm-danger" data-act="confirm-delete">Delete</button><button data-act="cancel">Cancel</button></div>`;
   } else {
     html += `<button class="pm-act" data-act="new"><span class="pm-ic">+</span>New project</button>`;
+    if (archived.length) html += `<button class="pm-act" data-act="archive"><span class="pm-ic">${ARCHIVE_ICON}</span>Archive</button>`;
   }
   menu.innerHTML = html;
   const input = $('#pm-input');
@@ -3319,10 +3349,12 @@ function paintMenu() {
 }
 menu.addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.archive) { menuMode = null; archiveProject(b.dataset.archive); return; }
+  if (b.dataset.restore) { restoreProject(b.dataset.restore); return; }
   if (b.dataset.trash) { menuTarget = b.dataset.trash; menuMode = 'delete'; paintMenu(); return; }
   if (b.dataset.open) { if (b.dataset.open !== currentId) openProject(b.dataset.open); closeMenu(); return; }
   const act = b.dataset.act;
-  if (act === 'new') { menuMode = act; paintMenu(); }
+  if (act === 'new' || act === 'archive') { menuMode = act; paintMenu(); }
   else if (act === 'cancel') { menuMode = null; paintMenu(); }
   else if (act === 'confirm-delete') {
     const gone = menuTarget, others = store.list().filter(p => p.id !== gone);

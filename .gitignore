@@ -4,6 +4,7 @@ dist/
 *.asar
 # notes and settings made when running from source
 /projects/
+/archive/
 /backups/
 /images/
 /repos/

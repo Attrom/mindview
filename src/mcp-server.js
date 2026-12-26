@@ -208,7 +208,7 @@ function makeOps(dataDir) {
       name = String(name || '').trim().slice(0, 80); if (!name) throw fail('Give the project a name.');
       fs.mkdirSync(dir, { recursive: true });
       const base = name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 50) || 'project';
-      let id = base, i = 2; while (fs.existsSync(file(id))) id = `${base}-${i++}`;
+      let id = base, i = 2; while (fs.existsSync(file(id)) || fs.existsSync(path.join(dataDir, 'archive', id + '.json'))) id = `${base}-${i++}`;
       save(id, { version: 1, name, nodes: {}, links: [], sections: {} });
       return { text: `Created "${name}" (id: ${id}).`, created: id };
     },

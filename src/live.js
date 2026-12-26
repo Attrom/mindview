@@ -15,7 +15,7 @@ const shareable = doc => { const d = clone(doc); for (const k of LOCAL_ONLY) del
 const usedImages = doc => { const s = new Set(); for (const n of Object.values(doc.nodes || {})) for (const k of ['images', 'bodyImages']) for (const i of n[k] || []) if (/^[a-z0-9]+\.[a-z0-9]+$/i.test(i)) s.add(i); return s; };
 const roomOf = link => { const m = /(?:mindview-live:)?([A-Za-z0-9_-]{24,64})\s*$/.exec(String(link || '').trim()); return m ? m[1] : null; };
 
-function createLive({ dataDir, projectsDir, imagesDir, url, key, page, onChange = () => {} }) {
+function createLive({ dataDir, projectsDir, imagesDir, url, key, page, unarchive = () => false, onChange = () => {} }) {
   const liveDir = path.join(dataDir, 'live');
   const stateFile = id => path.join(liveDir, id + '.json');
   const projFile = id => path.join(projectsDir, id + '.json');
@@ -92,6 +92,7 @@ function createLive({ dataDir, projectsDir, imagesDir, url, key, page, onChange 
       if (r !== 'busy') { mineText = r; open = true; break; }
       await new Promise(f => setTimeout(f, Math.min(2000, 300 + tries * 200))); // typing or dragging: wait for it to end
     }
+    if (!fs.existsSync(projFile(id))) return false; // archived meanwhile: writing would bring it back. It catches up when restored
     const local = mineText ? JSON.parse(mineText) : readJSON(projFile(id), {});
     const mine = shareable(local);
     const merged = eq(mine, st.base) ? clone(theirs) : merge3(st.base, mine, theirs).doc;
@@ -152,7 +153,7 @@ function createLive({ dataDir, projectsDir, imagesDir, url, key, page, onChange 
     const room = roomOf(link); if (!room) throw new Error('That is not a live link.');
     for (const f of fs.existsSync(liveDir) ? fs.readdirSync(liveDir) : []) {
       const id = f.replace(/\.json$/, '');
-      if (loadState(id) && state[id].room === room && fs.existsSync(projFile(id))) return { id, already: true };
+      if (loadState(id) && state[id].room === room && (fs.existsSync(projFile(id)) || unarchive(id))) return { id, already: true };
     }
     const r = await rpc('live_get', { p_room: room });
     if (!r || r.missing) throw new Error('Nothing found at that link. It may have been stopped.');
@@ -170,9 +171,12 @@ function createLive({ dataDir, projectsDir, imagesDir, url, key, page, onChange 
   // for everyone: the room and its pictures are deleted on the server
   async function end(id) { const st = loadState(id); if (!st) return true; await rpc('live_delete', { p_room: st.room }); stop(id); return true; }
   function startAll() { for (const f of fs.existsSync(liveDir) ? fs.readdirSync(liveDir) : []) if (f.endsWith('.json')) { const id = f.slice(0, -5); if (fs.existsSync(projFile(id)) && loadState(id)) listen(id); } }
+  // archived: silent, but it keeps its room, so restoring it catches up both ways
+  function pause(id) { unlisten(id); clearTimeout(timers[id]); }
+  function resume(id) { listen(id); }
   function forgetProject(id) { if (isLive(id)) stop(id); }
 
-  return { start, join, status, stop, end, startAll, saved: id => schedule(id), pull, forgetProject, isLive };
+  return { start, join, status, stop, end, startAll, saved: id => schedule(id), pull, pause, resume, forgetProject, isLive };
 }
 
 module.exports = { createLive, roomOf };

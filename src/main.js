@@ -15,6 +15,7 @@ const firstCopy = app.requestSingleInstanceLock();
 if (!firstCopy) app.exit(0);
 app.on('second-instance', () => { if (!win || win.isDestroyed()) return; if (win.isMinimized()) win.restore(); win.show(); win.focus(); });
 const projectsDir = path.join(dataDir, 'projects');
+const archiveDir = path.join(dataDir, 'archive'); // projects put away: same files, out of every list
 const backupDir = path.join(dataDir, 'backups');
 const settingsFile = path.join(dataDir, 'settings.json');
 const legacyBoard = path.join(dataDir, 'board.json');
@@ -35,10 +36,11 @@ const projectFile = id => {
   if (!validId(id)) throw new Error('bad project id');
   return path.join(projectsDir, id + '.json');
 };
+const archiveFile = id => path.join(archiveDir, path.basename(projectFile(id)));
 function slugify(name) {
   const base = String(name || 'project').toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 50) || 'project';
   let id = base, i = 2;
-  while (fs.existsSync(path.join(projectsDir, id + '.json'))) id = `${base}-${i++}`;
+  while (fs.existsSync(projectFile(id)) || fs.existsSync(archiveFile(id))) id = `${base}-${i++}`;
   return id;
 }
 
@@ -101,14 +103,14 @@ function migrateLegacy() {
   saveSettings(true);
 }
 
-function listProjects() {
-  fs.mkdirSync(projectsDir, { recursive: true });
+function listProjects(dir = projectsDir) {
+  fs.mkdirSync(dir, { recursive: true });
   const out = [];
-  for (const f of fs.readdirSync(projectsDir)) {
+  for (const f of fs.readdirSync(dir)) {
     if (!f.endsWith('.json')) continue;
     const id = f.slice(0, -5);
     if (!validId(id)) continue;
-    const file = path.join(projectsDir, f);
+    const file = path.join(dir, f);
     const d = readJSON(file, null);
     if (!d) continue;
     out.push({
@@ -119,6 +121,19 @@ function listProjects() {
     });
   }
   return out.sort((a, b) => b.updated - a.updated);
+}
+
+// Archiving only moves the file, so its id, live link, theme and font are still there when it comes back.
+function archiveProject(id) {
+  if (fs.existsSync(archiveFile(id))) throw new Error('already in the archive');
+  fs.mkdirSync(archiveDir, { recursive: true });
+  fs.renameSync(projectFile(id), archiveFile(id));
+  live.pause(id);
+}
+function restoreProject(id) {
+  if (fs.existsSync(projectFile(id))) throw new Error('a project with this id exists');
+  fs.renameSync(archiveFile(id), projectFile(id));
+  live.resume(id);
 }
 
 function createProject(name) {
@@ -234,6 +249,13 @@ ipcMain.on('project:delete', (e, id) => {
     live.forgetProject(id);
     e.returnValue = true;
   } catch { e.returnValue = false; }
+});
+ipcMain.on('projects:archived', e => { e.returnValue = listProjects(archiveDir); });
+ipcMain.on('project:archive', (e, id) => {
+  try { archiveProject(id); e.returnValue = true; } catch (err) { console.error('archive', err); e.returnValue = false; }
+});
+ipcMain.on('project:restore', (e, id) => {
+  try { restoreProject(id); e.returnValue = true; } catch (err) { console.error('restore', err); e.returnValue = false; }
 });
 ipcMain.on('settings:get', e => { e.returnValue = settings; });
 ipcMain.on('settings:set', (_e, patch) => { Object.assign(settings, patch); saveSettings(); });
@@ -362,6 +384,7 @@ const { createLive } = require('./live');
 const live = createLive({
   dataDir, projectsDir, imagesDir, url: LIVE_URL, key: LIVE_KEY,
   page: code => inPage(code),
+  unarchive: id => { if (!fs.existsSync(archiveFile(id))) return false; restoreProject(id); return true; },
   onChange: id => inPage(`liveChanged(${JSON.stringify(id)})`).catch(() => {}),
 });
 // the Share menu (its GitHub sharing was removed: live sync replaced it). Old GitHub sign-in data is cleared once.
