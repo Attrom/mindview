@@ -17,6 +17,7 @@ It has two parts:
 Everything a person makes stays outside the app folder, in `Documents\Mindview`:
 
 - `projects\<id>.json`: one file per project (the notes).
+- `archive\<id>.json`: archived projects, moved here from `projects\` and back when restored.
 - `mods\<id>.js`: mods the person made or added.
 - `settings.json`, `images\`, `backups\`, `live\` (the live sync state of each live project), `update\` (a downloaded update waiting to be applied).
 
