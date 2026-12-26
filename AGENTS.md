@@ -40,8 +40,8 @@ Never put a person's projects, settings or sign-in data into this repository. It
 ## How updates reach people
 
 A few seconds after it starts, Mindview fetches `version.json` from the `updates` branch. If its `build` is higher than the
-running one, it downloads `app.asar` from the same branch, checks the sha256, and swaps it in when the app closes or next
-starts. Nobody runs a command. So: whatever is on the `updates` branch is what everyone gets. Treat a push there as a release.
+running one, it downloads `app.asar` from the same branch, checks the sha256, and asks to restart. After "Later" it goes in when the app closes
+or next starts. It looks again every hour. Nobody runs a command. So: whatever is on the `updates` branch is what everyone gets. Treat a push there as a release.
 
 ## Jobs
 
@@ -81,7 +81,11 @@ Edit files in `src/`, then close and run `npm start` again to see the change.
 npm run pack
 ```
 
-This writes `dist/app.asar` and `dist/version.json`. Close Mindview, copy `dist/app.asar` over `resources\app.asar` beside
+This writes `dist/app.asar` and `dist/version.json`. If the installed Mindview is newer than build 99 or already has the restart
+prompt, leave it open: copy `dist/app.asar` to `resources\app-test.asar`, then `dist/version.json` to `resources\app-test.json`
+(in that order). Within seconds Mindview shows "Update ready", and restarting puts the test build in. `BUILD` stays as it is.
+
+Otherwise, close Mindview, copy `dist/app.asar` over `resources\app.asar` beside
 `Mindview.exe`, and open Mindview again. Keep the old file until the new one is seen to work.
 
 ### 5. Publish a change to everyone
