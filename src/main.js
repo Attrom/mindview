@@ -616,7 +616,9 @@ ipcMain.handle('mcp:remove', (_e, id) => {
 
 /* ---------- updates ----------
    A newer app.asar is fetched from the updates branch of the home repository, checked against its
-   published sha256, kept in <data>\update, and put in place when Mindview closes or next starts. */
+   published sha256, kept in <data>\update, and put in place when Mindview closes or next starts.
+   Once one is waiting, the window asks to restart. A test build made on this PC goes the same way: app-test.asar and
+   then app-test.json ({"sha256": ...}) beside the running app.asar, whatever its build number. */
 const BUILD = 99;
 const ofs = require('original-fs'); // plain file access: Electron's fs would treat app.asar as a folder
 const updateUrl = process.env.MINDVIEW_UPDATE_URL || `https://raw.githubusercontent.com/${HOME_REPO}/updates/`;
@@ -624,15 +626,31 @@ const liveAsar = process.env.MINDVIEW_UPDATE_TARGET || path.join(process.resourc
 const canUpdate = app.isPackaged || !!process.env.MINDVIEW_UPDATE_TARGET;
 const updDir = path.join(dataDir, 'update');
 const sha256 = buf => crypto.createHash('sha256').update(buf).digest('hex');
+function putInPlace(buf) {
+  try { ofs.writeFileSync(liveAsar + '.new', buf); ofs.renameSync(liveAsar + '.new', liveAsar); }
+  catch { ofs.writeFileSync(liveAsar, buf); try { ofs.rmSync(liveAsar + '.new', { force: true }); } catch { /* leftover */ } }
+}
+const testAsar = path.join(path.dirname(liveAsar), 'app-test.asar'), testInfo = path.join(path.dirname(liveAsar), 'app-test.json');
+function waitingTest() { // the test build, once all of it is there
+  if (!canUpdate || !ofs.existsSync(testInfo)) return null;
+  try { const v = JSON.parse(ofs.readFileSync(testInfo, 'utf8')), buf = ofs.readFileSync(testAsar); return sha256(buf) === v.sha256 ? { buf, sha256: v.sha256 } : null; } catch { return null; }
+}
+function applyTest() {
+  const t = waitingTest(); if (!t) return false;
+  let done = false;
+  try { putInPlace(t.buf); done = true; } catch (e) { console.error('test build not applied', e); }
+  for (const f of [testInfo, testAsar]) try { ofs.rmSync(f, { force: true }); } catch { /* next time */ }
+  return done && !ofs.existsSync(testInfo); // still there: restarting for it again would never end
+}
 function applyUpdate() {
+  if (applyTest()) return true;
   if (!canUpdate || !ofs.existsSync(path.join(updDir, 'version.json'))) return false;
   let done = false;
   try {
     const v = JSON.parse(ofs.readFileSync(path.join(updDir, 'version.json'), 'utf8'));
     const buf = ofs.readFileSync(path.join(updDir, 'app.bin'));
     if (v.build > BUILD && sha256(buf) === v.sha256) {
-      try { ofs.writeFileSync(liveAsar + '.new', buf); ofs.renameSync(liveAsar + '.new', liveAsar); }
-      catch { ofs.writeFileSync(liveAsar, buf); try { ofs.rmSync(liveAsar + '.new', { force: true }); } catch { /* leftover */ } }
+      putInPlace(buf);
       done = true;
     }
   } catch (e) { console.error('update not applied', e); }
@@ -658,6 +676,15 @@ async function doCheckUpdate() {
     return { state: 'ready', build: v.build };
   } catch (e) { console.error('update check failed', e.message); return { state: 'error' }; }
 }
+// ask once for each waiting build; after "Later" it still goes in when Mindview closes
+let offered = '';
+function offerRestart(key, build) {
+  if (offered === key) return;
+  offered = key;
+  inPage(`askRestart(${+build || 0})`).catch(e => console.error('restart prompt', e));
+}
+async function lookForUpdate() { const r = await checkUpdate(); if (r.state === 'ready') offerRestart('build ' + r.build, r.build); }
+function lookForTest() { const t = waitingTest(); if (t) offerRestart(t.sha256, 0); }
 ipcMain.on('app:build', e => { e.returnValue = BUILD; });
 ipcMain.handle('app:checkUpdate', () => checkUpdate());
 ipcMain.on('app:restart', () => { app.relaunch(); app.quit(); }); // the waiting update is put in place on the way out (will-quit)
@@ -672,7 +699,10 @@ app.whenReady().then(() => {
   createWindow();
   startMcpBridge();
   win.webContents.once('did-finish-load', () => live.startAll());
-  setTimeout(checkUpdate, 4000);
+  if (!canUpdate) return;
+  setTimeout(lookForUpdate, 4000);
+  setInterval(lookForUpdate, 60 * 60 * 1000); // for a Mindview that stays open
+  setInterval(lookForTest, 5000);
 });
 
 app.on('window-all-closed', () => app.quit());

@@ -3649,10 +3649,21 @@ const THEME_PROMPT = `I want to make a colour theme for my Mindview app. Use the
 The look I want: `;
 // deleting something I made: it is gone for good, so ask first
 function askDelete(name) {
+  return askBox(`<div class="mp-title">Delete “${esc(name)}”?</div><div class="mcr-note">It will be permanently deleted from this computer. This cannot be undone.</div>
+      <div class="mp-actions"><button class="danger" data-ok="1">Delete permanently</button><button data-ok="">Cancel</button></div>`);
+}
+// a newer build is waiting (called from main.js): not while something is being typed or another box is open
+async function askRestart(build) {
+  const typing = () => editingId || editingSection || $('#mod-confirm, #mod-create') || document.activeElement.matches('input, textarea, [contenteditable="true"]');
+  while (typing()) await new Promise(r => setTimeout(r, 1000));
+  if (build) showUpdate({ state: 'ready', build });
+  if (await askBox(`<div class="mp-title">Update ready</div>
+      <div class="mp-actions"><button data-ok="1">Restart now</button><button data-ok="">Later</button></div>`)) host.restart();
+}
+function askBox(html) {
   return new Promise(done => {
     const box = document.createElement('div'); box.id = 'mod-confirm';
-    box.innerHTML = `<div class="mp-card"><div class="mp-title">Delete “${esc(name)}”?</div><div class="mcr-note">It will be permanently deleted from this computer. This cannot be undone.</div>
-      <div class="mp-actions"><button class="danger" data-ok="1">Delete permanently</button><button data-ok="">Cancel</button></div></div>`;
+    box.innerHTML = `<div class="mp-card">${html}</div>`;
     document.body.appendChild(box);
     const end = ok => { box.remove(); document.removeEventListener('keydown', onKey, true); done(ok); };
     const onKey = e => { e.stopPropagation(); if (e.key === 'Escape') { e.preventDefault(); end(false); } };

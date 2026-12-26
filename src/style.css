@@ -896,6 +896,7 @@ body.ai-mode #viewport { box-shadow: inset 0 0 0 2px var(--accent); }
 #mods-menu .ft-foot span { white-space: nowrap; }
 #mod-confirm { position: fixed; inset: 0; z-index: 70; display: grid; place-items: center; background: rgba(0, 0, 0, .45); }
 #mod-confirm .mcr-note { color: var(--text-dim); line-height: 1.45; margin-bottom: 14px; }
+#mod-confirm .mp-title + .mp-actions { margin-top: 18px; }
 #mod-confirm .mp-actions button.danger { background: #e5675c; color: #fff; }
 /* a mod's own page */
 #mods-menu .mc[data-card] { cursor: pointer; }
