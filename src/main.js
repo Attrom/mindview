@@ -619,7 +619,7 @@ ipcMain.handle('mcp:remove', (_e, id) => {
    published sha256, kept in <data>\update, and put in place when Mindview closes or next starts.
    Once one is waiting, the window asks to restart. A test build made on this PC goes the same way: app-test.asar and
    then app-test.json ({"sha256": ...}) beside the running app.asar, whatever its build number. */
-const BUILD = 100;
+const BUILD = 101;
 const ofs = require('original-fs'); // plain file access: Electron's fs would treat app.asar as a folder
 const updateUrl = process.env.MINDVIEW_UPDATE_URL || `https://raw.githubusercontent.com/${HOME_REPO}/updates/`;
 const liveAsar = process.env.MINDVIEW_UPDATE_TARGET || path.join(process.resourcesPath, 'app.asar');
