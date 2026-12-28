@@ -644,7 +644,7 @@ function renderNode(n, el) {
   el.classList.toggle('has-imgs', !!(n.images && n.images.length));
   el.classList.toggle('img-only', imgOnly(n));
   let bm = el.querySelector('.body-mark');
-  const hasBody = !!(n.body && n.body.trim()), hasBodyImgs = false; // no marker for pictures kept in the body
+  const hasBody = !!(n.body && n.body.trim()), hasBodyImgs = !hasBody && !!(n.bodyImages && n.bodyImages.length); // a description that is only pictures gets a picture mark
   el.classList.toggle('has-body', hasBody || hasBodyImgs);
   if (hasBody || hasBodyImgs) {
     if (!bm) { bm = document.createElement('div'); bm.className = 'body-mark'; el.appendChild(bm); }
@@ -733,7 +733,7 @@ function cull() {
 const sizedAt = {}; // id -> what its cached size was measured for
 const sizeKey = (n, inTree) => (scaleNow[n.id] || 1).toFixed(4) + '|' + (inTree ? 't' + depthOf(n) + rootOf(n).size : 'f' + n.size);
 const sizedText = {}; // id -> the content its cached size was measured with
-const textKey = n => n.text + '\u0001' + ((n.images && n.images.length) || 0) + (n.body ? 'b' : '') + (n.pin ? '\u0001' + (n.body || '') + '\u0001' + ((n.bodyImages && n.bodyImages.length) || 0) : '');
+const textKey = n => n.text + '\u0001' + ((n.images && n.images.length) || 0) + (n.body ? 'b' : '') + (n.bodyImages && n.bodyImages.length ? 'i' : '') + (n.pin ? '\u0001' + (n.body || '') + '\u0001' + ((n.bodyImages && n.bodyImages.length) || 0) : '');
 // a tree note's width comes from its level; pinned with its description open it is wider
 const PIN_EM = 17;
 const treeWidth = n => (n.pin && ((n.body && n.body.trim()) || (n.bodyImages && n.bodyImages.length)) ? PIN_EM : TREE_EM(depthOf(n))) + 'em';

@@ -501,6 +501,7 @@ kbd {
 .node.selected .thumb:hover .x, #note-body .thumb:hover .x { display: block; }
 .node > .imgs .x { zoom: var(--s); }
 /* just a picture: it fills the note, whole */
+.node.img-only:not(.editing) > .body-mark { background: var(--card); }
 .node.img-only:not(.editing) { padding: 0; }
 .node.img-only:not(.editing) > .text { display: none; }
 .node.img-only:not(.editing) > .imgs { margin-top: 0; }
