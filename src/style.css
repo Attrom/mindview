@@ -500,6 +500,15 @@ kbd {
 }
 .node.selected .thumb:hover .x, #note-body .thumb:hover .x { display: block; }
 .node > .imgs .x { zoom: var(--s); }
+/* just a picture: it fills the note, whole */
+.node.img-only:not(.editing) { padding: 0; }
+.node.img-only:not(.editing) > .text { display: none; }
+.node.img-only:not(.editing) > .imgs { margin-top: 0; }
+.node.img-only:not(.editing) > .imgs .thumb { border-radius: calc((var(--radius) - 1.5px) * var(--s)); }
+.node.lg.img-only:not(.editing) > .imgs .thumb { border-radius: calc(11px * var(--s)); }
+.node.img-only > .imgs:not(.multi) .thumb img { height: auto; max-height: none; }
+.node.img-only:not(.editing) > .pin-body { padding: .6em .96em .74em; }
+.node.img-only:not(.editing) > .nb-shell { --pl: .96em !important; padding-top: calc(var(--nh, 2.9em) - 2 * var(--bw, 1.5px) + .5em); }
 #note-body .nb-imgs { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 4px; padding: 4px 4px 0; }
 #note-body .nb-imgs:empty { display: none; }
 #note-body .nb-imgs .thumb img { height: 90px; max-height: none; }

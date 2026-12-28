@@ -642,6 +642,7 @@ function renderNode(n, el) {
   } else if (pb) pb.remove();
   el.classList.toggle('has-url', !!n.url);
   el.classList.toggle('has-imgs', !!(n.images && n.images.length));
+  el.classList.toggle('img-only', imgOnly(n));
   let bm = el.querySelector('.body-mark');
   const hasBody = !!(n.body && n.body.trim()), hasBodyImgs = false; // no marker for pictures kept in the body
   el.classList.toggle('has-body', hasBody || hasBodyImgs);
@@ -1363,6 +1364,7 @@ for (const t of ['dblclick', 'contextmenu']) bodyPanel.addEventListener(t, e => 
 /* ---- images: in the note itself (n.images, shown on the canvas) or in its body (n.bodyImages, shown in the panel).
    The desktop app keeps each picture as a file in <data>\images; in a plain browser they're stored inline ---- */
 const imgBase = host && host.imageBase ? host.imageBase() : '';
+const imgOnly = n => !n.text && !!(n.images && n.images.length); // a note that is just its picture (the title shows only while writing it)
 const imgSrc = name => (/^(data|blob|file|https?):/.test(name) ? name : imgBase + encodeURIComponent(name));
 let thumbRelayout = 0;
 function paintThumbs(box, list, where) {
@@ -1384,20 +1386,35 @@ function paintThumbs(box, list, where) {
   });
 }
 const IMG_TYPES = /^image\/(png|jpe?g|gif|webp|bmp|svg\+xml|avif)$/;
-async function addImages(id, files, where) {
-  const n = N(id); if (!n) return;
-  files = [...files].filter(f => IMG_TYPES.test(f.type));
-  if (!files.length) return;
+async function storeImages(files) {
   const names = [];
   for (const f of files) {
     const ext = (f.type.split('/')[1] || 'png').replace('svg+xml', 'svg').replace('jpeg', 'jpg');
     if (host && host.saveImage) names.push(await host.saveImage(new Uint8Array(await f.arrayBuffer()), ext));
     else names.push(await new Promise(res => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(f); }));
   }
-  pushImages(id, names, where);
+  return names;
+}
+async function addImages(id, files, where) {
+  if (!N(id)) return;
+  files = [...files].filter(f => IMG_TYPES.test(f.type));
+  if (files.length) pushImages(id, await storeImages(files), where);
+}
+// a picture pasted with no note selected becomes a note of its own at the cursor
+async function newImageNote(files) {
+  const pt = lastPointer || { x: innerWidth / 2, y: innerHeight / 2 }, w = toWorld(pt.x, pt.y), into = doc;
+  const images = await storeImages(files);
+  if (doc !== into) return; // another project was opened meanwhile
+  if (editingId) commitEdit();
+  checkpoint();
+  let x = Math.round(w.x), y = Math.round(w.y);
+  while (all().some(n => Math.abs(n.x - x) < 12 && Math.abs(n.y - y) < 12)) { x += 24; y += 24; } // pasted again without moving: not right on top
+  createNode({ x, y, size: 'lg', images });
+  render(); relayout(); scheduleSave();
 }
 function pushImages(id, names, where) {
   const n = N(id); if (!n || !names.length) return;
+  if (freshId === id) freshId = null; // a brand new note that gets a picture is kept, even with no title
   if (editingId) commitEdit();
   checkpoint();
   const k = where === 'body' ? 'bodyImages' : 'images';
@@ -1449,8 +1466,13 @@ document.addEventListener('paste', e => {
   }
   const inBody = e.target.closest && e.target.closest('#note-body');
   const id = inBody ? bodyFor : editingId || selectedId;
-  if (!id || !N(id)) return;
   if (!inBody && e.target.closest && e.target.closest('input, textarea')) return;
+  if (!id || !N(id)) {
+    if (editingSection || typingTarget(e)) return;
+    e.preventDefault();
+    newImageNote(files);
+    return;
+  }
   e.preventDefault();
   addImages(id, files, inBody ? 'body' : 'note');
 });
@@ -2427,13 +2449,14 @@ viewport.addEventListener('pointerdown', e => {
     togglePin(id);
     return;
   }
+  let picture = null;
   if (nodeEl && e.button === 0 && !spaceDown && e.target.closest('.thumb')) {
     e.preventDefault(); e.stopPropagation();
     const th = e.target.closest('.thumb');
     if (document.activeElement === bodyText) bodyText.blur();
-    if (e.target.closest('.x')) removeImage(id, 'note', +th.dataset.i);
-    else { select(id); openLightbox(th.querySelector('img').src); }
-    return;
+    if (e.target.closest('.x')) { removeImage(id, 'note', +th.dataset.i); return; }
+    if (!imgOnly(N(id)) || id === editingId) { select(id); openLightbox(th.querySelector('img').src); return; }
+    picture = th.querySelector('img').src; // nothing but the picture to hold: dragging it moves the note, a click opens it
   }
   if (!nodeEl && selectedLink) { selectedLink = null; linkBar.hidden = true; drawEdges(); }
 
@@ -2508,7 +2531,7 @@ viewport.addEventListener('pointerdown', e => {
   if (!focusKid) select(id);
   const moving = group ? [...new Set([...multi].flatMap(m => [m, ...descendants(m)]))] : [id, ...descendants(id)];
   dragState = {
-    type: 'move', id, sx: e.clientX, sy: e.clientY, moved: false, drop: null, wasSelected, group, focusKid, dup: e.altKey,
+    type: 'move', id, sx: e.clientX, sy: e.clientY, moved: false, drop: null, wasSelected, group, focusKid, picture, dup: e.altKey,
     moving, exclude: new Set(moving),
     start: Object.fromEntries(moving.map(m => [m, { x: N(m).x, y: N(m).y }])),
   };
@@ -2702,6 +2725,7 @@ function endDrag(e) {
       if (autoOn()) alignWho = new Set(d.moving);
       render(); relayout(); scheduleSave();
     } else if (e && e.type === 'pointerup' && !e.altKey && N(d.id) && els[d.id]) {
+      if (d.picture) { openLightbox(d.picture); updateToolbar(); return; }
       if (d.focusKid) { // one click folds/unfolds; a double-click moves the focus into that child instead
         const id = d.id, again = focusKidClick && focusKidClick.id === id;
         if (focusKidClick) { clearTimeout(focusKidClick.t); focusKidClick = null; }
