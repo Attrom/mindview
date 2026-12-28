@@ -1840,7 +1840,7 @@ function reparent(id, newParent) {
 /* ---------------- tidy layout ---------------- */
 
 /* ---- hand placement: with auto-arrange off, a dragged note keeps a nudge from its arranged spot,
-   stored per zoom level (how many levels are unfolded), relative to its parent ---- */
+   stored per zoom level (how many levels are unfolded), relative to its parent. `any` holds at every level without its own ---- */
 const lastNudgeY = {};
 const unrolling = new Set();
 // the description mark (top right of a note): keep the note's description open; again to close it
@@ -1864,15 +1864,22 @@ function togglePin(id) {
 function zoomLevel(k = doc.view.k) { let d = 1; while (d < 60 && levelP(d + 1, k) >= 1) d++; return d; }
 function nudgeOf(n, k = doc.view.k) {
   if (!n.nudge) return { x: 0, y: 0 };
-  const L = zoomLevel(k), t = levelP(L + 1, k), a = n.nudge[L] || { x: 0, y: 0 }, b = n.nudge[L + 1] || { x: 0, y: 0 };
+  const L = zoomLevel(k), t = levelP(L + 1, k), any = n.nudge.any || { x: 0, y: 0 }, a = n.nudge[L] || any, b = n.nudge[L + 1] || any;
   return t > 0 ? { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t } : a;
 }
 function addNudge(n, dx, dy) {
-  const L = zoomLevel(), cur = (n.nudge && n.nudge[L]) || { x: 0, y: 0 };
+  const L = zoomLevel(), cur = (n.nudge && (n.nudge[L] || n.nudge.any)) || { x: 0, y: 0 };
   n.nudge = n.nudge || {};
   const x = Math.round(cur.x + dx), y = Math.round(cur.y + dy);
-  if (x || y) n.nudge[L] = { x, y }; else delete n.nudge[L];
+  if (x || y || n.nudge.any) n.nudge[L] = { x, y }; else delete n.nudge[L];
   if (!Object.keys(n.nudge).length) delete n.nudge;
+}
+// a tree note put in a section away from its family stays where it was dropped, at every zoom, so the section only grows around it there
+function holdPlace(n) {
+  const at = { x: n.x, y: n.y };
+  n.nudge = { any: { x: 0, y: 0 } };
+  const p = layoutTargets()[n.id];
+  n.nudge.any = { x: Math.round(at.x - p.x), y: Math.round(at.y - p.y) };
 }
 function layoutTargets(onlyId) {
   if (room && shellSteady() && bodyShell.parentNode === els[room.id]) { room.w = bodyShell.offsetWidth; room.h = bodyShell.offsetHeight; } // the frame as it is at this zoom
@@ -2442,6 +2449,16 @@ function sectionAt(x, y, except) {
   }
   return best ? best.id : null;
 }
+// the section a dragged note is dropped into. A small section can't hold the note's middle, so what counts first is where
+// the pointer lets go, then the note's middle, then a section the note covers (but not the one it is being pulled out of)
+function dropSection(n, pt, was) {
+  const c = noteCentre(n), at = pt && sectionAt(pt.x, pt.y), mid = sectionAt(c.x, c.y);
+  if (at) return mid && secInside(mid, at) ? mid : at;
+  if (mid) return mid;
+  const z = size(n.id);
+  const under = allSections().filter(s => { const x = s.x + s.w / 2, y = s.y + s.h / 2; return s.id !== was && !(was && secInside(was, s.id)) && x >= n.x && x <= n.x + z.w && y >= n.y && y <= n.y + z.h; });
+  return under.length ? under.reduce((a, b) => (b.w * b.h < a.w * a.h ? b : a)).id : null;
+}
 const noteCentre = n => { const z = size(n.id); return { x: n.x + z.w / 2, y: n.y + z.h / 2 }; };
 // claim the notes (and smaller sections) lying in sec's current rectangle
 function claimArea(sec) {
@@ -2788,12 +2805,13 @@ function endDrag(e) {
     if (els[d.id]) els[d.id].classList.remove('dragging');
     if (!d.moved) { setMulti([]); d.group = false; }
     else {
-      const set = new Set(d.moving);
+      const set = new Set(d.moving), pt = toWorld(e.clientX, e.clientY);
+      const at = sectionAt(pt.x, pt.y), into = at && at !== effSec(N(d.id)) ? at : null; // carried into a section: they all go in
       for (const m of multi) {
         const n = N(m); if (!n || !d.start[m]) continue;
         const dx = n.x - d.start[m].x, dy = n.y - d.start[m].y;
         if (n.parentId && N(n.parentId)) { if (!set.has(n.parentId) && !autoOn()) { addNudge(n, dx, dy); lastNudgeY[n.id] = nudgeOf(n).y; } }
-        else { const t = (c => sectionAt(c.x, c.y))(noteCentre(n)); if (t) n.section = t; else delete n.section; for (const c of descendants(n.id)) if (set.has(c) && N(c)) delete N(c).section; }
+        else { const t = into || dropSection(n, n.id === d.id ? pt : null, effSec(n)); if (t) n.section = t; else delete n.section; for (const c of descendants(n.id)) if (set.has(c) && N(c)) delete N(c).section; }
       }
       markDropped(d.moving);
       if (autoOn()) alignWho = new Set(d.moving);
@@ -2805,22 +2823,26 @@ function endDrag(e) {
     if (els[d.id]) els[d.id].classList.remove('dragging');
     if (d.moved) {
       const dropped = N(d.id);
+      let hold = false;
       if (dropped) {
-        const target = d.drop && N(d.drop) ? effSec(N(d.drop)) : (c => sectionAt(c.x, c.y))(noteCentre(dropped));
+        const was = effSec(dropped);
+        const target = d.drop && N(d.drop) ? effSec(N(d.drop)) : dropSection(dropped, toWorld(e.clientX, e.clientY), was);
         const parentSec = dropped.parentId && N(dropped.parentId) ? effSec(N(dropped.parentId)) : null;
         if ((target || null) === parentSec && !(d.drop && !dropped.parentId)) delete dropped.section; // same as its parent: just follow it
         else dropped.section = target || false;
+        hold = !d.drop && isChild(dropped) && target && target !== parentSec && (target !== was || !!(dropped.nudge && dropped.nudge.any))
+          && !all().some(o => o !== dropped && o.parentId === dropped.parentId && effSec(o) === target);
         const went = new Set(d.moving); // the notes under it that moved with it go in or out of the section with it
         for (const c of descendants(dropped.id)) if (went.has(c) && N(c)) delete N(c).section;
       }
       const mn = N(d.id);
-      if (!autoOn() && !d.drop && mn && mn.parentId && N(mn.parentId) && d.start[d.id]) {
+      if (!hold && !autoOn() && !d.drop && mn && mn.parentId && N(mn.parentId) && d.start[d.id]) {
         const dx = mn.x - d.start[d.id].x, dy = mn.y - d.start[d.id].y;
         addNudge(mn, dx, dy); lastNudgeY[mn.id] = nudgeOf(mn).y; // keep its place among siblings
         if (d.moving.length === 1) for (const c of childrenOf(mn.id)) addNudge(c, -dx, -dy); // Alt: the branch stays put
       }
       if (autoOn() && mn && mn.nudge) { // moved while auto-arrange is on: this note goes back to its arranged place at this zoom level
-        const L = zoomLevel(); delete mn.nudge[L]; if (!Object.keys(mn.nudge).length) delete mn.nudge;
+        const L = zoomLevel(); delete mn.nudge[L]; delete mn.nudge.any; if (!Object.keys(mn.nudge).length) delete mn.nudge;
       }
       if (d.drop && reparent(d.id, d.drop)) {
         if (mn) delete mn.nudge;
@@ -2831,6 +2853,7 @@ function endDrag(e) {
         toast('Attached under “' + (p.text || 'note').split('\n')[0].slice(0, 30) + '”', 'Undo', undo);
       }
       markDropped(d.moving);
+      if (hold) holdPlace(mn);
       if (autoOn()) alignWho = new Set(d.moving);
       render(); relayout(); scheduleSave();
     } else if (e && e.type === 'pointerup' && !e.altKey && N(d.id) && els[d.id]) {
