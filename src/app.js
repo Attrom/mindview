@@ -476,14 +476,7 @@ function onZoomChange() {
   const changed = applyScales(k);
   if (changed.length) measure();
   if (noteDragging()) { drawEdges(); return; }
-  cancelAnimationFrame(layoutAnim);
-  const pos = layoutTargets();
-  for (const id in pos) {
-    const n = N(id); if (!n) continue;
-    putAt(n, pos[id]);
-    if (!goneNow.has(id) && els[id]) { els[id].style.left = n.x + 'px'; els[id].style.top = n.y + 'px'; }
-  }
-  if (spreadK !== null) spreadAll(); // the trees have their size for this zoom now: settle the sections' spread on it
+  settleLayout();
   if (anchor) { // keep the note under the cursor still
     const after = centerOnScreen(anchor);
     view().x += pre.x - after.x; view().y += pre.y - after.y;
@@ -537,10 +530,8 @@ function animateView(target, ms = 320) {
 }
 function zoomCenter(factor) {
   lastPointer = { x: innerWidth / 2, y: innerHeight / 2 };
-  const v = view();
-  const k = Math.min(MAX_K, Math.max(MIN_K, v.k * factor));
-  const cx = innerWidth / 2, cy = innerHeight / 2, f = k / v.k;
-  animateView({ x: cx - (cx - v.x) * f, y: cy - (cy - v.y) * f, k }, 180);
+  cancelAnimationFrame(viewAnim); viewAnimating = false;
+  smoothZoom(lastPointer.x, lastPointer.y, factor);
 }
 // bounds of what shows at depth d (using the tidy layout for that depth when auto-arrange is on)
 function boundsAtDepth(d) {
@@ -553,10 +544,7 @@ function boundsAtDepth(d) {
     x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y);
     x1 = Math.max(x1, p.x + s.w); y1 = Math.max(y1, p.y + s.h);
   }
-  for (const sec of allSections()) {
-    x0 = Math.min(x0, sec.x); y0 = Math.min(y0, sec.y);
-    x1 = Math.max(x1, sec.x + sec.w); y1 = Math.max(y1, sec.y + sec.h);
-  }
+  for (const b of Object.values(framesAt(pos))) { x0 = Math.min(x0, b.x0); y0 = Math.min(y0, b.y0); x1 = Math.max(x1, b.x1); y1 = Math.max(y1, b.y1); }
   forcedDepth = null;
   return { x0, y0, x1, y1 };
 }
@@ -570,10 +558,12 @@ function fitAll(animate = true) {
   // show the deepest level whose whole tree still fits on screen
   for (let d = deepest; d >= 1; d--) {
     k = view().k;
-    for (let it = 0; it < 4; it++) { // notes grow when zoomed out, so settle on a zoom
+    for (let it = 0; it < 12; it++) { // notes grow and make way when zoomed out, so settle on a zoom
       applyScales(k); measure();
       ({ x0, y0, x1, y1 } = boundsAtDepth(d));
+      const was = k;
       k = Math.min(1.1, Math.max(MIN_K, Math.min(W / (x1 - x0), H / (y1 - y0))));
+      if (Math.abs(k / was - 1) < 0.004) break;
     }
     if (d === 1 || k >= fullZoom(d)) { k = Math.max(k, fullZoom(d)); if (d < deepest) k = Math.min(k, startZoom(d + 1) - 0.001); break; }
   }
@@ -583,7 +573,7 @@ function fitAll(animate = true) {
     y: top + (innerHeight - top) / 2 - ((y0 + y1) / 2) * k,
   };
   applyScales(view().k, true); measure();
-  if (animate) animateView(target); else { Object.assign(view(), target); viewChanged(); }
+  if (animate) animateView(target); else { cancelAnimationFrame(viewAnim); viewAnimating = true; Object.assign(view(), target); viewChanged(); viewAnimating = false; } // exactly there: no note is held still under the cursor
 }
 function ensureVisible(id) {
   const n = N(id); if (!n) return;
@@ -786,7 +776,6 @@ function measure() {
     }
     measuredScale[id] = sc; sizeCache[id] = z;
   }
-  spreadZoom();
 }
 // In files and undo steps a free note's x,y is its top-left corner at 100% zoom; on screen it is kept centred on the same spot.
 const measuredScale = {};
@@ -794,7 +783,7 @@ const freeOff = n => { const sc = scaleNow[n.id] || 1, z = sizeCache[n.id]; retu
 function canonNodes() {
   const out = {}, r = v => Math.round(v * 100) / 100;
   for (const n of all()) {
-    const o = freeOff(n), a = spreadOf[n.id] && spreadAt[spreadOf[n.id]];
+    const o = freeOff(n), a = spreadAt[rootOf(n).id];
     const dx = (o ? o.x : 0) - (a ? a.x : 0), dy = (o ? o.y : 0) - (a ? a.y : 0);
     out[n.id] = dx || dy ? { ...n, x: r(n.x + dx), y: r(n.y + dy) } : n;
   }
@@ -802,107 +791,99 @@ function canonNodes() {
 }
 function fromCanon() {
   for (const n of all()) { const o = freeOff(n); if (!o) continue; n.x -= o.x; n.y -= o.y; if (els[n.id]) { els[n.id].style.left = n.x + 'px'; els[n.id].style.top = n.y + 'px'; } }
+  if (spreadRaw) { spreadRaw = false; for (const r of roots()) spreadAt[r.id] = { x: 0, y: 0 }; if (scaleK < 1) settleLayout(); }
   drawEdges();
 }
-/* ---- sections keep their distance when zoomed out ----
-   Notes grow when zoomed out, so each section's frame grows too. Sections that would come closer than they are at 100%
-   push each other apart (each with all its notes), so the gaps between them stay as they are at 100%.
+/* ---- nothing overlaps when zoomed out ----
+   Notes grow when zoomed out. Free notes, whole trees and section frames that would run into each other make way, inside
+   each section first and then around it. Sections side by side also keep the gap they have at 100%.
    On screen only: files and undo keep positions at 100% (canonNodes takes the shift back out). */
-const spreadAt = {}; // unit -> {x, y}: how far its notes are shifted now
-const spreadOf = {}; // note id -> its unit
-let spreadK = null;
-function spreadReset() { for (const u in spreadAt) delete spreadAt[u]; for (const id in spreadOf) delete spreadOf[id]; spreadK = null; }
-function spreadUnits() {
-  const units = new Map();
-  for (const n of all()) {
-    let r = n, g = 0; while (r.parentId && N(r.parentId) && g++ < 60) r = N(r.parentId);
-    let sid = effSec(r), sec = sid && SEC(sid); g = 0;
-    while (sec && sec.parent && SEC(sec.parent) && g++ < 20) sec = SEC(sec.parent);
-    const key = sec ? 's:' + sec.id : 'n:' + r.id;
-    let u = units.get(key); if (!u) units.set(key, u = { key, sec: !!sec, root: {}, ids: [] });
-    u.ids.push(n.id); spreadOf[n.id] = key;
-  }
-  return units;
+const spreadAt = {}; // root or free note -> {x, y}: how far it (with its tree) is shifted now
+const placedByHand = new Map(); // roots just dropped somewhere -> the group they were dragged in: they stay where they were dropped
+let spreadRaw = false; // positions were just read from a file or an undo step (fromCanon has not run yet)
+const NOTE_GAP = 14; // screen pixels kept between notes when zoomed out
+function spreadReset() { for (const id in spreadAt) delete spreadAt[id]; placedByHand.clear(); spreadRaw = true; }
+const boxUnion = (a, b) => ({ x0: Math.min(a.x0, b.x0), x1: Math.max(a.x1, b.x1), y0: Math.min(a.y0, b.y0), y1: Math.max(a.y1, b.y1) });
+const boxMove = (b, x, y) => ({ x0: b.x0 + x, x1: b.x1 + x, y0: b.y0 + y, y1: b.y1 + y });
+// a section's frame around the box of what is in it
+function frameBox(b, sec, m) {
+  const q = sec.pad || { l: 0, t: 0, r: 0, b: 0 };
+  return { x0: b.x0 - SEC_PAD * m - q.l, x1: b.x1 + SEC_PAD * m + q.r, y0: b.y0 - SEC_TOP * m - q.t, y1: b.y1 + SEC_PAD * m + q.b };
 }
-// for each unit: its box as it is now (B1) and as it would be at 100% zoom (B0), both with the shift it has now
-function spreadBoxes(u, m) {
-  const b0 = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity }, b1 = { ...b0 };
-  const add = (b, cx, cy, hw, hh) => { b.x0 = Math.min(b.x0, cx - hw); b.x1 = Math.max(b.x1, cx + hw); b.y0 = Math.min(b.y0, cy - hh); b.y1 = Math.max(b.y1, cy + hh); };
-  const c100 = {}; // centre at 100% of each note
-  const centre100 = n => {
-    if (c100[n.id]) return c100[n.id];
-    const z = size(n.id), sc = scaleNow[n.id] || 1, cx = n.x + z.w / 2, cy = n.y + z.h / 2;
-    let c;
-    if (n.parentId && N(n.parentId)) { // a tree note: its distance from the root shrinks back with its scale
-      let r = n, g = 0; while (r.parentId && N(r.parentId) && g++ < 60) r = N(r.parentId);
-      const rz = size(r.id), rc = centre100(r);
-      c = { x: rc.x + (cx - (r.x + rz.w / 2)) / sc, y: rc.y + (cy - (r.y + rz.h / 2)) / sc };
-    } else c = { x: cx, y: cy }; // a root or a free note keeps its centre
-    return (c100[n.id] = c);
+// Moves boxes apart. Each item has its box at 100% (b0) and now (b1); returns how far each goes.
+// Two boxes stay apart along the side that separates them best at 100%. That gives every axis a fixed order, so one sweep
+// that only pushes forward and one that only pushes back each clear every overlap, and so does the middle of the two.
+function pushApart(items, k) {
+  const n = items.length, gap = NOTE_GAP / k, ramp = Math.min(1, (1 - k) / 0.15); // notes overlapping at 100% come apart gradually
+  const c0 = items.map(i => ({ x: (i.b0.x0 + i.b0.x1) / 2, y: (i.b0.y0 + i.b0.y1) / 2 }));
+  const half = (b, ax) => (ax === 'x' ? b.x1 - b.x0 : b.y1 - b.y0) / 2;
+  const h0 = { x: items.map(i => half(i.b0, 'x')), y: items.map(i => half(i.b0, 'y')) }, h1 = { x: items.map(i => half(i.b1, 'x')), y: items.map(i => half(i.b1, 'y')) };
+  const out = items.map(() => ({ x: 0, y: 0 }));
+  for (const ax of ['x', 'y']) {
+    const ot = ax === 'x' ? 'y' : 'x', order = items.map((_, i) => i).sort((a, b) => c0[a][ax] - c0[b][ax] || a - b);
+    const start = items.map((it, i) => (it.sec ? c0[i][ax] : ax === 'x' ? (it.b1.x0 + it.b1.x1) / 2 : (it.b1.y0 + it.b1.y1) / 2));
+    const fwd = start.slice(), back = start.slice(), pairs = [];
+    for (let p = 0; p < n; p++) for (let q = p + 1; q < n; q++) {
+      const i = order[p], j = order[q], w0 = h0[ax][i] + h0[ax][j], w1 = h1[ax][i] + h1[ax][j];
+      const d = c0[j][ax] - c0[i][ax], od = Math.abs(c0[j][ot] - c0[i][ot]), t = d / w0, to = od / (h0[ot][i] + h0[ot][j]);
+      if (t < to || (t === to && ax === 'x')) continue; // the other side separates them better
+      const g0 = d - w0, side = items[i].sec && items[j].sec && to < 1;
+      const g = side ? Math.max(g0, 0) : Math.min(gap, Math.max(g0, 0) + gap * ramp);
+      const need = g + (t >= 1 ? w1 : w1 * (t + (1 - t) * ramp));
+      if (fwd[i] + need > fwd[j]) fwd[j] = fwd[i] + need;
+      pairs.push(i, j, need);
+    }
+    // the same pairs from the far end: every pair of a later note comes before those of an earlier one
+    const byLater = new Map();
+    for (let p = 0; p < pairs.length; p += 3) { const l = byLater.get(pairs[p + 1]); if (l) l.push(p); else byLater.set(pairs[p + 1], [p]); }
+    for (let q = n - 1; q > 0; q--) for (const p of byLater.get(order[q]) || NONE) { const i = pairs[p], j = pairs[p + 1]; if (back[j] - pairs[p + 2] < back[i]) back[i] = back[j] - pairs[p + 2]; }
+    items.forEach((it, i) => { out[i][ax] = (fwd[i] + back[i]) / 2 - (ax === 'x' ? it.b1.x0 + it.b1.x1 : it.b1.y0 + it.b1.y1) / 2; });
+  }
+  return out;
+}
+// bodies: root id -> {b0, b1} where it sits at 100%. Returns root id -> shift.
+function spreadShifts(bodies, k) {
+  const m = 1 / k, shift = {}, groups = new Map();
+  const at = id => { let g = groups.get(id); if (!g) { groups.set(id, g = { items: [], roots: [] }); if (id) { const sec = SEC(id); at(sec.parent && SEC(sec.parent) && !secInside(sec.parent, id) ? sec.parent : null); } } return g; };
+  at(null);
+  for (const id in bodies) { const g = at(effSec(N(id)) || null); g.items.push({ ...bodies[id], roots: [id] }); shift[id] = { x: 0, y: 0 }; }
+  const solve = g => {
+    const by = pushApart(g.items, k);
+    g.items.forEach((it, i) => { it.b1 = boxMove(it.b1, by[i].x, by[i].y); for (const r of it.roots) { shift[r].x += by[i].x; shift[r].y += by[i].y; } });
   };
-  for (const id of u.ids) {
-    const n = N(id); if (!n || isHidden(n)) continue;
-    const z = size(id), sc = scaleNow[id] || 1, c = centre100(n);
-    add(b1, n.x + z.w / 2, n.y + z.h / 2, z.w / 2, z.h / 2);
-    add(b0, c.x, c.y, z.w / sc / 2, z.h / sc / 2);
-  }
-  if (b1.x0 === Infinity) return null;
-  if (u.sec) { // the frame around them
-    b0.x0 -= SEC_PAD; b0.x1 += SEC_PAD; b0.y0 -= SEC_TOP; b0.y1 += SEC_PAD;
-    b1.x0 -= SEC_PAD * m; b1.x1 += SEC_PAD * m; b1.y0 -= SEC_TOP * m; b1.y1 += SEC_PAD * m;
-  }
-  return { b0, b1 };
-}
-function shiftUnit(u, dx, dy) {
-  for (const id of u.ids) { const n = N(id); n.x += dx; n.y += dy; if (els[id]) { els[id].style.left = n.x + 'px'; els[id].style.top = n.y + 'px'; } }
-}
-function spreadAll() {
-  if (!doc.sections || !allSections().length) { if (Object.keys(spreadAt).length) { for (const u of spreadUnits().values()) { const a = spreadAt[u.key]; if (a) shiftUnit(u, -a.x, -a.y); } spreadReset(); } return; }
-  const k = spreadK, m = Math.max(1, 1 / k);
-  const units = [...spreadUnits().values()], geo = new Map();
-  for (const u of units) {
-    const g = spreadBoxes(u, m); if (!g) continue;
-    const a = spreadAt[u.key] || { x: 0, y: 0 };
-    geo.set(u, {
-      c0: { x: (g.b0.x0 + g.b0.x1) / 2 - a.x, y: (g.b0.y0 + g.b0.y1) / 2 - a.y }, // centre at 100%
-      c1: { x: (g.b1.x0 + g.b1.x1) / 2 - a.x, y: (g.b1.y0 + g.b1.y1) / 2 - a.y }, // centre now, before any shift
-      w0: g.b0.x1 - g.b0.x0, h0: g.b0.y1 - g.b0.y0, w1: g.b1.x1 - g.b1.x0, h1: g.b1.y1 - g.b1.y0,
+  for (const id of [...groups.keys()].filter(Boolean).sort((a, b) => secDepth(SEC(b)) - secDepth(SEC(a)))) { // innermost first
+    const g = groups.get(id), sec = SEC(id); if (!g.items.length) continue;
+    solve(g);
+    at(sec.parent && SEC(sec.parent) && !secInside(sec.parent, id) ? sec.parent : null).items.push({
+      sec: true, roots: g.items.flatMap(i => i.roots),
+      b0: frameBox(g.items.map(i => i.b0).reduce(boxUnion), sec, 1), b1: frameBox(g.items.map(i => i.b1).reduce(boxUnion), sec, m),
     });
   }
-  // every frame starts on its place at 100%; two frames that now come closer than they are at 100% push each other
-  // apart (half each) along the side they face, until every gap is back to what it is at 100%
-  const secs = units.filter(u => u.sec && geo.has(u)).map(u => { const g = geo.get(u); return { u, g, p: { ...g.c0 } }; });
-  if (k < 1) for (let it = 0; it < 40; it++) {
-    let moved = false;
-    for (let i = 0; i < secs.length; i++) for (let j = i + 1; j < secs.length; j++) {
-      const A = secs[i], B = secs[j], ga = A.g, gb = B.g;
-      const gx0 = Math.abs(gb.c0.x - ga.c0.x) - (ga.w0 + gb.w0) / 2, gy0 = Math.abs(gb.c0.y - ga.c0.y) - (ga.h0 + gb.h0) / 2;
-      if (gx0 < 0 && gy0 < 0) continue; // overlapping already at 100%
-      const ax = gx0 >= gy0 ? 'x' : 'y', ox = ax === 'x' ? 'y' : 'x', sz = { x: 'w1', y: 'h1' };
-      const gapOther = Math.abs(B.p[ox] - A.p[ox]) - (ga[sz[ox]] + gb[sz[ox]]) / 2;
-      if (gapOther >= Math.max(ax === 'x' ? gy0 : gx0, 0)) continue; // side by side only diagonally: no need
-      const need = Math.max(ax === 'x' ? gx0 : gy0, 0) + (ga[sz[ax]] + gb[sz[ax]]) / 2;
-      const d = B.p[ax] - A.p[ax], have = Math.abs(d);
-      if (have >= need - 0.01) continue;
-      const dir = d !== 0 ? Math.sign(d) : Math.sign(gb.c0[ax] - ga.c0[ax]) || 1, push = (need - have) / 2;
-      A.p[ax] -= dir * push; B.p[ax] += dir * push; moved = true;
-    }
-    if (!moved) break;
-  }
-  const at = new Map(secs.map(q => [q.u, q.p]));
-  for (const u of units) {
-    const g = geo.get(u); if (!g) continue;
-    const a = spreadAt[u.key] || { x: 0, y: 0 }, p = at.get(u) || g.c0;
-    const t = k >= 1 ? { x: 0, y: 0 } : { x: p.x - g.c1.x, y: p.y - g.c1.y };
-    if (Math.abs(t.x - a.x) > 0.01 || Math.abs(t.y - a.y) > 0.01) shiftUnit(u, t.x - a.x, t.y - a.y);
-    spreadAt[u.key] = t;
+  solve(groups.get(null));
+  return shift;
+}
+// put everything where the layout wants it, at once
+function settleLayout() {
+  cancelAnimationFrame(layoutAnim);
+  const pos = layoutTargets();
+  for (const id in pos) {
+    const n = N(id); if (!n) continue;
+    putAt(n, pos[id]);
+    if (!goneNow.has(id) && els[id]) { els[id].style.left = n.x + 'px'; els[id].style.top = n.y + 'px'; }
   }
 }
-// after the notes were measured at a new zoom
-function spreadZoom() {
-  const k = scaleK; if (k === spreadK || noteDragging() || (dragState && dragState.type === 'section-move')) return;
-  spreadK = k; spreadAll();
+// the frame of each section for notes placed at pos
+function framesAt(pos) {
+  const m = Math.max(1, 1 / scaleK), boxes = {}, out = {};
+  const add = (id, b) => { boxes[id] = boxes[id] ? boxUnion(boxes[id], b) : b; };
+  for (const n of all()) { const es = effSec(n), v = es && shownAs(n), p = v && pos[v.id]; if (p) { const z = size(v.id); add(es, { x0: p.x, y0: p.y, x1: p.x + z.w + badgeRoom(v), y1: p.y + z.h }); } }
+  for (const sec of allSections().sort((a, b) => secDepth(b) - secDepth(a))) {
+    out[sec.id] = boxes[sec.id] ? frameBox(boxes[sec.id], sec, m) : { x0: sec.x, y0: sec.y, x1: sec.x + sec.w, y1: sec.y + sec.h };
+    if (sec.parent && SEC(sec.parent)) add(sec.parent, out[sec.id]);
+  }
+  return out;
 }
+const badgeRoom = n => (hasKids(n.id) && kidsHidden(n) ? 52 * (scaleNow[n.id] || 1) : 0); // the +N beside a note
 
 function edgePath(p, c) {
   const ps = size(p.id), cs = size(c.id);
@@ -1047,13 +1028,15 @@ function focusSection(sid) {
   if (editingId) commitEdit();
   if (selectedId) select(null);
   const pad = 80, top = 44, W = innerWidth - pad * 2, H = innerHeight - top - pad * 2;
-  let k = view().k, sec = SEC(sid);
-  for (let it = 0; it < 4; it++) { // notes grow when zoomed out, so settle on a zoom
-    applyScales(k); measure(); fitSections(); sec = SEC(sid);
-    k = Math.min(1.1, Math.max(MIN_K, Math.min(W / sec.w, H / sec.h)));
+  let k = view().k, b;
+  for (let it = 0; it < 12; it++) { // notes grow and make way when zoomed out, so settle on a zoom
+    const was = k;
+    applyScales(k); measure(); b = framesAt(layoutTargets())[sid];
+    k = Math.min(1.1, Math.max(MIN_K, Math.min(W / (b.x1 - b.x0), H / (b.y1 - b.y0))));
+    if (Math.abs(k / was - 1) < 0.004) break;
   }
-  const target = { k, x: innerWidth / 2 - (sec.x + sec.w / 2) * k, y: top + (innerHeight - top) / 2 - (sec.y + sec.h / 2) * k };
-  applyScales(view().k, true); measure(); fitSections();
+  const target = { k, x: innerWidth / 2 - (b.x0 + b.x1) / 2 * k, y: top + (innerHeight - top) / 2 - (b.y0 + b.y1) / 2 * k };
+  applyScales(view().k, true); measure();
   animateView(target, 420);
   setTimeout(() => selectSection(sid), 430);
 }
@@ -1728,16 +1711,20 @@ function zoomToBranch(id, instant) {
   clearFocus();
   const ids = [id, ...descendants(id).filter(d => depthOf(N(d)) <= depthOf(n) + 1)];
   forcedDepth = Math.max(maxDepth(), depthOf(n) + 1);
-  const pos = layoutTargets(); // where things will sit once revealed
-  forcedDepth = null;
-  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  for (const d of ids) {
-    const m = pos ? pos[d] : N(d), s = size(d);
-    x0 = Math.min(x0, m.x); y0 = Math.min(y0, m.y); x1 = Math.max(x1, m.x + s.w); y1 = Math.max(y1, m.y + s.h);
-  }
   const need = fullZoom(depthOf(n) + 1) + 0.02;
-  const fit = Math.min((innerWidth - 160) / (x1 - x0), (innerHeight - 200) / (y1 - y0));
-  const k = Math.min(MAX_K, Math.max(need, view().k, Math.min(fit, 1.1)));
+  let x0, y0, x1, y1, k = view().k;
+  for (let it = 0; it < 2; it++) { // where things will sit once revealed, first at this zoom and then at the one it leads to
+    if (it) { applyScales(k); measure(); }
+    const pos = layoutTargets();
+    x0 = Infinity; y0 = Infinity; x1 = -Infinity; y1 = -Infinity;
+    for (const d of ids) {
+      const m = pos ? pos[d] : N(d), s = size(d);
+      x0 = Math.min(x0, m.x); y0 = Math.min(y0, m.y); x1 = Math.max(x1, m.x + s.w); y1 = Math.max(y1, m.y + s.h);
+    }
+    if (!it) k = Math.min(MAX_K, Math.max(need, k, Math.min((innerWidth - 160) / (x1 - x0), (innerHeight - 200) / (y1 - y0), 1.1)));
+  }
+  forcedDepth = null;
+  applyScales(view().k, true); measure();
   const target = { k, x: innerWidth / 2 - ((x0 + x1) / 2) * k, y: 22 + innerHeight / 2 - ((y0 + y1) / 2) * k };
   if (instant) { cancelAnimationFrame(viewAnim); viewAnimating = true; Object.assign(view(), target); viewChanged(); viewAnimating = false; }
   else animateView(target);
@@ -1911,7 +1898,7 @@ function layoutTargets(onlyId) {
   // ...but only a family whose children stack up taller than the note itself: a child or two that fit beside it need no extra room
   const kidsH = {}; // height of a note's stacked children, fully unfolded (set by measureSub)
   const famP = id => (visKids(id).length && kidsH[id] > size(id).h + 0.5 ? pk(id) : 0);
-  const secM = Math.max(1, 1 / doc.view.k);
+  const secM = Math.max(1, 1 / scaleK);
   const secMemo = new Map();
   const secOf = n => { let v = secMemo.get(n.id); if (v === undefined) { v = effSec(n); secMemo.set(n.id, v); } return v; };
   const gapAfter = (pid, kids, i) => {
@@ -2009,6 +1996,29 @@ function layoutTargets(onlyId) {
   };
   const unionBox = (a, b) => ({ x0: Math.min(a.x0, b.x0), x1: Math.max(a.x1, b.x1), y0: Math.min(a.y0, b.y0), y1: Math.max(a.y1, b.y1) });
   const shiftSub = (id, dy) => { pos[id].y += dy; for (const k of kidsOf(id)) if (pos[k.id]) shiftSub(k.id, dy); };
+  // zoomed out, a branch moved by hand onto the one beside it: the two part just enough. Returns whether anything under id was moved by hand
+  const untangle = id => {
+    const kids = visKids(id).slice(); let moved = false;
+    for (const c of kids) if (untangle(c.id) || c.nudge) moved = true;
+    if (!moved || kids.length < 2) return moved;
+    const gap = 6 * secM, ramp = Math.min(1, (1 - scaleK) / 0.15);
+    const rects = kid => { const out = [], walk = q => { const p = pos[q], s = size(q); out.push({ x0: p.x, x1: p.x + s.w, y0: p.y, y1: p.y + s.h }); for (const c of visKids(q)) walk(c.id); }; walk(kid); return out; };
+    const items = kids.map(c => ({ id: c.id, r: rects(c.id), y: pos[c.id].y + size(c.id).h / 2 })).sort((a, b) => a.y - b.y);
+    // how far b has to sit below where it is, with a where it is, for no note of one to be on a note of the other
+    const need = (a, b) => { let d = 0, hit = false; for (const p of a.r) for (const q of b.r) { if (p.x0 >= q.x1 || q.x0 >= p.x1) continue; d = Math.max(d, p.y1 + gap - q.y0); if (p.y0 < q.y1 && q.y0 < p.y1) hit = true; } return hit ? d : -Infinity; };
+    for (let guard = 0; guard < 20; guard++) {
+      let any = false;
+      for (let i = 0; i < items.length; i++) for (let j = i + 1; j < items.length; j++) {
+        const d = need(items[i], items[j]); if (!(d > 0.01)) continue;
+        any = true;
+        for (let t = j; t < items.length; t++) { items[t].dy = (items[t].dy || 0) + d; for (const q of items[t].r) { q.y0 += d; q.y1 += d; } } // the ones below go along
+      }
+      if (!any) break;
+    }
+    const mid = (items[items.length - 1].dy || 0) / 2; // around the middle, so the family stays beside its parent
+    if (mid) for (const q of items) shiftSub(q.id, ((q.dy || 0) - mid) * ramp);
+    return moved;
+  };
   { // every note this layout gives room to needs a true size, also one that is off the page right now
     const need = [], walk = id => { need.push(id); for (const k of visKids(id)) walk(k.id); };
     if (onlyId) walk(onlyId); else for (const r of roots()) walk(r.id);
@@ -2020,42 +2030,112 @@ function layoutTargets(onlyId) {
     place(onlyId, N(onlyId).x - oo.x, N(onlyId).y - oo.y - (sub[onlyId] - size(onlyId).h) / 2);
     return pos;
   }
-  const rs = roots().sort((a, b) => a.y - b.y || a.x - b.x);
-  const boxes = [], frees = [];
+  // where each root and free note belongs at 100%: its place on screen without the shift it has now
+  const zoomedOut = scaleK < 1, held = noteDragging() || (dragState && dragState.type === 'section-move'); // nothing makes way during a drag
+  const rs = roots(), base = {}, loose = [];
+  for (const id in spreadAt) if (!N(id) || isChild(N(id))) delete spreadAt[id];
+  for (const r of rs) {
+    let a = spreadAt[r.id];
+    if (!held && !spreadRaw && (!a || placedByHand.has(r.id))) {
+      if (zoomedOut) loose.push(r);
+      if (!zoomedOut) a = null;
+      else if (!a) { // a new note: a first guess from the nearest one
+        let bd = Infinity;
+        for (const o of rs) { const b = spreadAt[o.id], d = Math.hypot(o.x - r.x, o.y - r.y); if (b && d < bd) { bd = d; a = b; } }
+      }
+    }
+    base[r.id] = { x: r.x - (a ? a.x : 0), y: r.y - (a ? a.y : 0) - (r.push || 0) };
+  }
+  rs.sort((a, b) => base[a.id].y - base[b.id].y || base[a.id].x - base[b.id].x);
+  const boxes = [], frees = [], members = {};
   shown.length = 0;
   for (const r of rs) {
-    if (!kidsOf(r.id).length) { pos[r.id] = { x: r.x, y: r.y - (r.push || 0) }; frees.push(r); continue; } // free notes stay put (r.push: how far a tree pushed it from there)
+    const at = base[r.id], from = shown.length;
+    if (!kidsOf(r.id).length) { pos[r.id] = { x: at.x, y: at.y }; frees.push(r); continue; } // free notes stay put (r.push: how far a tree pushed it from there)
     measureSub(r.id);
-    const ro = off(r.id), rx = r.x - ro.x; // place() adds the offset back
-    let top = r.y - ro.y - (sub[r.id] - size(r.id).h) / 2;
+    const ro = off(r.id), rx = at.x - ro.x; // place() adds the offset back
+    let top = at.y - ro.y - (sub[r.id] - size(r.id).h) / 2;
     place(r.id, rx, top);
+    members[r.id] = shown.slice(from);
+    if (zoomedOut) { untangle(r.id); continue; } // makes way below, for as long as it is zoomed out
     const box = subBox(r.id), y0 = box.y0; // whole tree as drawn, including groups a section pulled away
     box.y1 += ext[r.id] || 0; // and the open description hanging below it
-    for (let guard = 0; guard < 200; guard++) {
-      const hit = boxes.find(b => box.x0 < b.x1 + 40 && box.x1 > b.x0 - 40 && box.y0 < b.y1 + ROOT_GAP && box.y1 > b.y0 - ROOT_GAP);
-      if (!hit) break;
-      const shift = hit.y1 + ROOT_GAP - box.y0;
-      box.y0 += shift; box.y1 += shift;
-    }
+    clearOf(boxes, box);
     if (box.y0 !== y0) shiftSub(r.id, box.y0 - y0);
     boxes.push(box);
   }
-  if (alignWho) { const who = alignWho; alignWho = null; alignLinked(pos, who); }
-  // a free note makes way (up or down, whichever is nearer) for a tree that unfolds over it, and goes back once there is room again
-  const PAD = 14 * secM, rect = id => { const p = pos[id], s = size(id); return { x0: p.x, x1: p.x + s.w, y0: p.y, y1: p.y + s.h }; };
-  const obst = shown.map(rect);
-  for (const r of frees) {
-    const p = pos[r.id], s = size(r.id), home = (p.home = p.y);
-    const near = obst.filter(o => o.x0 < p.x + s.w + PAD && o.x1 > p.x - PAD);
-    const clear = y => !near.some(o => o.y0 < y + s.h + PAD - 0.01 && o.y1 > y - PAD + 0.01);
-    if (clear(home)) continue;
-    let best = null, cost = Infinity;
-    for (const o of near) for (const y of [o.y0 - PAD - s.h, o.y1 + PAD]) {
-      const c = Math.abs(y - home) * ((r.push || 0) * (y - home) < 0 ? 1.5 : 1); // rather stay on the side it is already on
-      if (c < cost && clear(y)) { best = y; cost = c; }
+  if (!zoomedOut) {
+    if (alignWho) { const who = alignWho; alignWho = null; alignLinked(pos, who); }
+    const rect = id => { const p = pos[id], s = size(id); return { x0: p.x, x1: p.x + s.w, y0: p.y, y1: p.y + s.h }; };
+    const obst = shown.map(rect);
+    for (const r of frees) { const p = pos[r.id]; p.home = p.y; p.y += makeWay(obst, rect(r.id), r.push || 0); }
+    for (const r of rs) { pos[r.id].sx = 0; pos[r.id].sy = 0; }
+  } else if (held || spreadRaw) {
+    for (const r of rs) { const a = spreadAt[r.id] || { x: 0, y: 0 }; for (const id of members[r.id] || [r.id]) { pos[id].x += a.x; pos[id].y += a.y; } pos[r.id].sx = a.x; pos[r.id].sy = a.y; }
+  } else {
+    const full = computeScales(1);
+    // each free note and each tree, as a box now and as it would be at 100% (`rects`: the notes of a tree at 100%)
+    const body = r => {
+      const p0 = pos[r.id], z0 = size(r.id), cx = p0.x + z0.w / 2, cy = p0.y + z0.h / 2, own = secOf(r) || null, rects = [];
+      let b0 = null, b1 = null;
+      for (const id of members[r.id] || [r.id]) {
+        const p = pos[id], z = size(id), f = (scaleNow[id] || 1) / (full[id] || 1), badge = badgeRoom(N(id));
+        const nx = cx + (p.x + z.w / 2 - cx) / f, ny = cy + (p.y + z.h / 2 - cy) / f, hw = z.w / f / 2, hh = z.h / f / 2;
+        const framed = secOf(N(id)) && secOf(N(id)) !== own ? 1 : 0; // a section inside the tree has its frame around it
+        rects.push({ x0: nx - hw, x1: nx + hw, y0: ny - hh, y1: ny + hh });
+        const a0 = { x0: nx - hw - framed * SEC_PAD, x1: nx + hw + badge / f + framed * SEC_PAD, y0: ny - hh - framed * SEC_TOP, y1: ny + hh + framed * SEC_PAD };
+        const a1 = { x0: p.x - framed * SEC_PAD * secM, x1: p.x + z.w + badge + framed * SEC_PAD * secM, y0: p.y - framed * SEC_TOP * secM, y1: p.y + z.h + framed * SEC_PAD * secM };
+        b0 = b0 ? boxUnion(b0, a0) : a0; b1 = b1 ? boxUnion(b1, a1) : a1;
+      }
+      return { b0, b1, rects };
+    };
+    const own = {}; for (const r of rs) own[r.id] = body(r);
+    const off0 = {}; for (const r of rs) off0[r.id] = { x: 0, y: 0 }; // how far a dropped note's place at 100% is from the first guess
+    // the shift of every root for the places off0 gives them
+    const solve = open => {
+      const bodies = {}, obst = [], trees = [], made = {};
+      for (const r of rs) if (members[r.id]) { // trees that would lie over each other make way as they do at 100%
+        const o = off0[r.id], b = boxMove(own[r.id].rects.reduce(boxUnion), o.x, o.y), y0 = b.y0;
+        clearOf(trees, b, 0, 0); trees.push(b); made[r.id] = b.y0 - y0;
+        for (const q of own[r.id].rects) obst.push(boxMove(q, o.x, o.y + made[r.id]));
+      }
+      for (const r of frees) { const o = off0[r.id]; made[r.id] = makeWay(obst, boxMove(own[r.id].rects[0], o.x, o.y), 0); }
+      for (const r of rs) { const o = off0[r.id], w = own[r.id]; bodies[r.id] = { b0: boxMove(w.b0, o.x, o.y + made[r.id]), b1: boxMove(w.b1, o.x, o.y + made[r.id]) }; if (open === r.id) bodies[r.id].b1.y1 += ext[r.id]; }
+      const sh = spreadShifts(bodies, scaleK);
+      for (const id in sh) sh[id].y += made[id];
+      return sh;
+    };
+    if (loose.length) { // what was just dropped or added stays where it is: find the place at 100% that ends up there
+      const sets = new Map();
+      for (const r of loose) { const key = placedByHand.get(r.id) || r; if (!sets.has(key)) sets.set(key, []); sets.get(key).push(r); }
+      let best = null, bestErr = Infinity;
+      for (let it = 0; it < 10 && bestErr > 1; it++) {
+        const sh = solve(), errs = []; let worst = 0;
+        for (const list of sets.values()) { // notes dragged together keep their arrangement
+          const e = { x: 0, y: 0 };
+          for (const r of list) { const b = base[r.id], o = off0[r.id], s = sh[r.id]; e.x += (r.x - b.x - o.x - s.x) / list.length; e.y += (r.y - b.y - o.y - s.y) / list.length; }
+          errs.push(e); worst = Math.max(worst, Math.hypot(e.x, e.y));
+        }
+        if (worst < bestErr) { bestErr = worst; best = loose.map(r => ({ ...off0[r.id] })); }
+        let i = 0; for (const list of sets.values()) { const e = errs[i++]; for (const r of list) { off0[r.id].x += e.x; off0[r.id].y += e.y; } }
+      }
+      loose.forEach((r, i) => { off0[r.id] = best[i]; });
     }
-    if (best !== null) { p.y = best; obst.push(rect(r.id)); }
+    const move = (r, x, y) => { for (const id of members[r.id] || [r.id]) { pos[id].x += x; pos[id].y += y; } };
+    if (alignWho) { // lined up by their places at 100%
+      const who = alignWho; alignWho = null;
+      for (const r of rs) move(r, off0[r.id].x, off0[r.id].y);
+      const was = {}; for (const r of rs) was[r.id] = { x: pos[r.id].x, y: pos[r.id].y };
+      alignLinked(pos, who);
+      for (const r of rs) { const p = pos[r.id], w = was[r.id], dx = p.x - w.x, dy = p.y - w.y; p.x = w.x; p.y = w.y; move(r, -off0[r.id].x, -off0[r.id].y); off0[r.id].x += dx; off0[r.id].y += dy; }
+    }
+    let sh = solve();
+    // an open description takes room too; its own note stays still and the others move away from it
+    const open = room && N(room.id) ? rootOf(N(room.id)).id : null;
+    if (open && ext[open] > 0) { const s1 = solve(open), dx = sh[open].x - s1[open].x, dy = sh[open].y - s1[open].y; for (const id in s1) { s1[id].x += dx; s1[id].y += dy; } sh = s1; }
+    for (const r of rs) { const o = off0[r.id], s = sh[r.id]; move(r, o.x + s.x, o.y + s.y); pos[r.id].sx = s.x; pos[r.id].sy = s.y; }
   }
+  for (const r of rs) for (const id of members[r.id] || NONE) if (!visKids(id).length && kidsOf(id).length) { if (foldedByHand(id)) tuckBadge(id, pos[id]); else tuck(id, pos[id]); } // what is folded away comes along
   // the note in focus: what hangs under it can be scrolled past it (a passing shift, the note itself stays)
   if (focusScroll && focusId && N(focusId) && forcedDepth === null) {
     const dy = focusScroll / doc.view.k;
@@ -2087,6 +2167,30 @@ function alignLinked(pos, who) {
     }
   }
 }
+// moves the box of a tree down until it is clear of the trees already placed
+function clearOf(boxes, box, gx = 40, gy = ROOT_GAP) {
+  for (let guard = 0; guard < 200; guard++) {
+    const hit = boxes.find(b => box.x0 < b.x1 + gx && box.x1 > b.x0 - gx && box.y0 < b.y1 + gy && box.y1 > b.y0 - gy);
+    if (!hit) break;
+    const shift = hit.y1 + ROOT_GAP - box.y0;
+    box.y0 += shift; box.y1 += shift;
+  }
+}
+// a free note makes way (up or down, whichever is nearer) for a tree that unfolds over it, and goes back once there is room again:
+// returns how far it goes, and adds it to what the next ones make way for
+function makeWay(obst, b, pushed) {
+  const PAD = NOTE_GAP, near = obst.filter(o => o.x0 < b.x1 + PAD && o.x1 > b.x0 - PAD);
+  const clear = d => !near.some(o => o.y0 < b.y1 + d + PAD - 0.01 && o.y1 > b.y0 + d - PAD + 0.01);
+  if (clear(0)) return 0;
+  let best = null, cost = Infinity;
+  for (const o of near) for (const d of [o.y0 - PAD - b.y1, o.y1 + PAD - b.y0]) {
+    const c = Math.abs(d) * (pushed * d < 0 ? 1.5 : 1); // rather stay on the side it is already on
+    if (c < cost && clear(d)) { best = d; cost = c; }
+  }
+  if (best === null) return 0;
+  obst.push(boxMove(b, 0, best));
+  return best;
+}
 let layoutAnim = null;
 function tidy() {
   if (editingId) commitEdit();
@@ -2111,10 +2215,12 @@ function anchorNote() {
   }
   return best;
 }
-// put a note where the layout wants it; a free note that made way for a tree remembers how far it went (n.push), so it can go back
+// put a note where the layout wants it (or on its way there, at x,y). A free note that made way for a tree remembers how far it
+// went (n.push), so it can go back; a root or a free note remembers how far it is from its place at 100% (spreadAt)
 function putAt(n, p, x = p.x, y = p.y) {
   n.x = x; n.y = y;
-  const d = p.home === undefined ? 0 : y - p.home;
+  if (p.sx !== undefined) { spreadAt[n.id] = { x: x - (p.x - p.sx), y: y - (p.y - p.sy) }; placedByHand.delete(n.id); }
+  const d = p.home === undefined ? 0 : p.y - p.sy - p.home;
   if (Math.abs(d) > 0.5) n.push = d; else delete n.push;
 }
 const centerOnScreen = id => { const n = N(id), z = size(id); return toScreen(n.x + z.w / 2, n.y + z.h / 2); };
@@ -2626,6 +2732,7 @@ viewport.addEventListener('pointermove', e => {
   }
 });
 
+const markDropped = ids => { const group = {}; for (const id of ids) if (N(id) && !isChild(N(id))) placedByHand.set(id, group); }; // dragged together, they stay together
 function endDrag(e) {
   const d = dragState; if (!d) return;
   dragState = null;
@@ -2669,7 +2776,7 @@ function endDrag(e) {
         }
         me.parent = best ? best.id : null;
       }
-      if (d.type === 'section-move' && d.notes.length) { render(); relayout(); }
+      if (d.type === 'section-move' && d.notes.length) { markDropped(d.notes); render(); relayout(); }
       else { renderSections(); drawEdges(); }
       scheduleSave();
     }
@@ -2688,6 +2795,7 @@ function endDrag(e) {
         if (n.parentId && N(n.parentId)) { if (!set.has(n.parentId) && !autoOn()) { addNudge(n, dx, dy); lastNudgeY[n.id] = nudgeOf(n).y; } }
         else { const t = (c => sectionAt(c.x, c.y))(noteCentre(n)); if (t) n.section = t; else delete n.section; for (const c of descendants(n.id)) if (set.has(c) && N(c)) delete N(c).section; }
       }
+      markDropped(d.moving);
       if (autoOn()) alignWho = new Set(d.moving);
       render(); relayout(); scheduleSave(); updateToolbar();
       return;
@@ -2722,6 +2830,7 @@ function endDrag(e) {
         if (n.x < p.x + ps.w) for (const m of d.moving) { N(m).x += ox; N(m).y += oy; }
         toast('Attached under “' + (p.text || 'note').split('\n')[0].slice(0, 30) + '”', 'Undo', undo);
       }
+      markDropped(d.moving);
       if (autoOn()) alignWho = new Set(d.moving);
       render(); relayout(); scheduleSave();
     } else if (e && e.type === 'pointerup' && !e.altKey && N(d.id) && els[d.id]) {
