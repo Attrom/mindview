@@ -409,13 +409,26 @@ kbd {
 .sec-label {
   position: absolute; left: 0; top: 0;
   font-size: calc(13px * max(1, var(--ik)));
-  margin: .6em .7em; padding: .22em .65em; border-radius: .55em;
-  max-width: calc(100% - 1.4em); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  margin: .6em .7em .6em 2.45em; padding: .22em .65em; border-radius: .55em;
+  max-width: calc(100% - 3.15em); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-weight: 600; letter-spacing: .01em; line-height: 1.35;
   color: color-mix(in srgb, var(--c) 55%, var(--text));
   background: color-mix(in srgb, var(--c) 20%, var(--bg));
   pointer-events: auto; cursor: grab; outline: none;
 }
+/* collapse / expand, in the corner before the title */
+.sec-fold {
+  position: absolute; left: 0; top: 0; padding: 0; border: 0; background: none;
+  font-size: calc(13px * max(1, var(--ik)));
+  width: 1.8em; height: 1.8em; margin: .6em 0 0 .45em; border-radius: .55em;
+  color: color-mix(in srgb, var(--c) 55%, var(--text)); pointer-events: auto; cursor: pointer;
+}
+.sec-fold:hover { background: color-mix(in srgb, var(--c) 24%, transparent); }
+.sec-fold svg { display: block; width: 1.25em; height: 1.25em; margin: auto; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; transition: rotate .18s var(--ease); }
+.section.shut .sec-fold svg { rotate: -90deg; }
+.section.shut .sec-label { width: max-content; max-width: 24em; }
+#sections .section.shut .sec-h, .section.away, .section.draft .sec-fold { display: none; }
+.section.turning { transition: width .2s var(--ease), height .2s var(--ease), background .2s, border-color .2s, box-shadow .18s var(--ease); }
 .sec-label:empty::before { content: attr(data-ph); opacity: .6; font-weight: 500; }
 .section.dragging .sec-label { cursor: grabbing; }
 .section.editing .sec-label { cursor: text; user-select: text; overflow: visible; text-overflow: clip; }
@@ -536,7 +549,7 @@ body > #note-body { display: none; }
 #node-toolbar .nt-extra { display: none !important; } /* only size and colour stay on the note bar */
 #jump-menu.node-menu { width: auto; min-width: 140px; }
 /* text too small to read: never an empty outline. The note becomes a small solid chip in its colour */
-.node.notext { background: var(--c); scale: calc(.55 * (.85 + .15 * var(--p, 1))); box-shadow: none; }
+.node.notext { background: var(--c); box-shadow: none; }
 .node.notext:hover { background: var(--c); }
 .node.notext > .imgs, .node.notext .handle { opacity: 0; pointer-events: none; }
 /* selection rectangle and the notes picked with it */

@@ -122,7 +122,7 @@ A mod should feel like it was always part of Mindview.
 - `body` has class `theme-dark` or `theme-light`; colours are CSS variables set there: `--bg --card --card-hover --text --text-dim --text-faint --line --edge --neutral --chrome --chrome-border --chrome-hover --accent --shadow --font`.
 - Top bar `#titlebar`: left group `.brand` (`.brand-sub` "Mindview", `#btn-mods`, `#btn-ai`, `#project-btn`, `#save-state`, `#btn-share`), right group `.tb-actions` (`#btn-auto` auto-arrange switch, `#btn-tidy`, `#btn-theme`, `#btn-help`). Top bar buttons use class `tb-btn`.
 - Menus under the top bar: `#project-menu`, `#share-menu`, `#mods-menu`, `#ai-menu`.
-- Canvas `#viewport` > `#world` (moved and scaled for pan/zoom) > `#sections` (frames, `.section` with `.sec-label`), `#edges` (svg, one `path` per line between notes), `#nodes`.
+- Canvas `#viewport` > `#world` (moved and scaled for pan/zoom) > `#sections` (frames, `.section` with `.sec-label` and `.sec-fold`; `.shut` when collapsed), `#edges` (svg, one `path` per line between notes), `#nodes`.
 - A note is `.node[data-id]` inside `#nodes`: classes `sm|md|lg`, `selected`, `msel` (multi-selected), `collapsed`, `notext` (zoomed out too far to read: shown as a small chip); its colour is the CSS variable `--c`; its title is the child `.text`.
 - Floating parts: `#node-toolbar` (S/M/L and colours, with the right-click menu), `#jump-menu` (the right-click menu of a note), `#note-body` (description panel under the selected note), `#section-toolbar`, `#link-toolbar`, `#toast`, `#help`, `#lightbox`.
 - A note object (from `api.app.notes()`): `{ id, parentId, text, body, color, size, url, images, bodyImages, section, x, y }`. Colours: none, amber, red, pink, violet, blue, teal, green.

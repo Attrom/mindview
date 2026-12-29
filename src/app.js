@@ -216,7 +216,8 @@ function kidsP(n) {
   return d === fd + 2 && focusOpen.has(n.id) ? 1 : 0;
 }
 const pOf = n => (n.parentId && N(n.parentId) ? kidsP(N(n.parentId)) : levelP(0));
-const isHidden = n => pOf(n) < 1; // levels only show once fully unfolded
+const foldedAway = n => pOf(n) < 1; // levels only show once fully unfolded
+const isHidden = n => foldedAway(n) || inShut(n);
 const kidsHidden = n => kidsP(n) <= 0;
 function clearFocus() {
   if (!focusId) return;
@@ -245,7 +246,7 @@ const shellSteady = () => bodyShell && bodyShell.isConnected && !bodyShell.class
 
 function serialize() {
   if (typeof computeRequires === 'function' && modMetas) { const r = computeRequires(); if (r.length) doc.requires = r; else delete doc.requires; }
-  return JSON.stringify({ ...doc, nodes: canonNodes() }, null, 1);
+  return JSON.stringify({ ...doc, nodes: canonNodes(), sections: canonSections() }, null, 1);
 }
 
 let migrated = false; const wasFolded = [];
@@ -315,7 +316,7 @@ window.addEventListener('beforeunload', () => {
 
 /* ---------------- history ---------------- */
 
-function snapshot() { return JSON.stringify({ n: canonNodes(), l: doc.links || [], s: doc.sections || {} }); }
+function snapshot() { return JSON.stringify({ n: canonNodes(), l: doc.links || [], s: canonSections() }); }
 function checkpoint() {
   undoStack.push(snapshot());
   if (undoStack.length > 300) undoStack.shift();
@@ -403,7 +404,8 @@ function classOf(n, hasKids) {
   const inTree = (n.parentId && N(n.parentId)) || hasKids;
   return inTree ? treeClass(depthOf(n), rootOf(n).size) : n.size;
 }
-function computeScales(k) {
+const CHIP = 0.55; // a note too small to read shrinks to a small chip
+function computeScales(k, chips) {
   const kids = {};
   for (const n of all()) { const pid = n.parentId && N(n.parentId) ? n.parentId : '_'; (kids[pid] = kids[pid] || []).push(n); }
   const out = {};
@@ -413,18 +415,21 @@ function computeScales(k) {
     const cls = inTree ? treeClass(d, rs) : n.size;
     let font = (inTree ? TREE_PX(d, rs) : BASE_PX[cls]) * grow(cls);
     if (parentFont) font = Math.max(Math.min(font, parentFont * CHILD_RATIO), Math.min(MIN_FONT, parentFont * CHILD_RATIO));
-    out[n.id] = font / BASE_PX[cls];
+    const chip = font * k < READ_PX * 0.9 && n.id !== editingId && n.id !== freshId;
+    if (chip && chips) chips.add(n.id);
+    out[n.id] = font / BASE_PX[cls] * (chip ? CHIP : 1);
     if (d < 60) for (const c of kids[n.id] || []) visit(c, font, d + 1, rs);
   };
   for (const r of kids['_'] || []) visit(r, 0, 0, r.size);
   return out;
 }
-const scaleNow = {};
+const scaleNow = {}, chipNow = new Set();
 // set each note's size for zoom k; returns ids whose size changed noticeably
 let scaleK = 1; // the zoom the notes are sized for now
 function applyScales(k, exact) {
   scaleK = k;
-  const changed = [], sc = computeScales(k);
+  chipNow.clear();
+  const changed = [], sc = computeScales(k, chipNow);
   for (const id in sc) {
     const el = els[id]; if (!el) continue;
     const old = scaleNow[id];
@@ -435,21 +440,15 @@ function applyScales(k, exact) {
   paintText();
   return changed;
 }
-// too small to read: keep the box, hide the words
+// too small to read: the words go
 function paintText() {
-  const k = view().k;
-  for (const id in els) {
-    if (goneNow.has(id)) continue;
-    const el = els[id], cls = el.classList.contains('lg') ? 'lg' : el.classList.contains('md') ? 'md' : 'sm';
-    const px = (scaleNow[id] || 1) * BASE_PX[cls] * k;
-    el.classList.toggle('notext', id !== editingId && id !== freshId && px < READ_PX * 0.9);
-  }
+  for (const id in els) if (!goneNow.has(id)) els[id].classList.toggle('notext', chipNow.has(id));
 }
 function paintLevels() {
   for (const n of all()) {
     const el = els[n.id]; if (!el) continue;
     const pinned = n.id === editingId || n.id === freshId || folding.has(n.id);
-    const pv = pinned ? 1 : pOf(n) >= 1 ? 1 : 0; // a level pops in once fully unfolded (no half-faded stage)
+    const pv = pinned ? 1 : isHidden(n) ? 0 : 1; // a level pops in once fully unfolded (no half-faded stage)
     if (goneNow.has(n.id)) continue; // off the page
     el.style.setProperty('--p', pv);
     el.classList.toggle('zhide', pv <= 0);
@@ -476,14 +475,7 @@ function onZoomChange() {
   const changed = applyScales(k);
   if (changed.length) measure();
   if (noteDragging()) { drawEdges(); return; }
-  cancelAnimationFrame(layoutAnim);
-  const pos = layoutTargets();
-  for (const id in pos) {
-    const n = N(id); if (!n) continue;
-    putAt(n, pos[id]);
-    if (!goneNow.has(id) && els[id]) { els[id].style.left = n.x + 'px'; els[id].style.top = n.y + 'px'; }
-  }
-  if (spreadK !== null) spreadAll(); // the trees have their size for this zoom now: settle the sections' spread on it
+  settleLayout();
   if (anchor) { // keep the note under the cursor still
     const after = centerOnScreen(anchor);
     view().x += pre.x - after.x; view().y += pre.y - after.y;
@@ -537,10 +529,8 @@ function animateView(target, ms = 320) {
 }
 function zoomCenter(factor) {
   lastPointer = { x: innerWidth / 2, y: innerHeight / 2 };
-  const v = view();
-  const k = Math.min(MAX_K, Math.max(MIN_K, v.k * factor));
-  const cx = innerWidth / 2, cy = innerHeight / 2, f = k / v.k;
-  animateView({ x: cx - (cx - v.x) * f, y: cy - (cy - v.y) * f, k }, 180);
+  cancelAnimationFrame(viewAnim); viewAnimating = false;
+  smoothZoom(lastPointer.x, lastPointer.y, factor);
 }
 // bounds of what shows at depth d (using the tidy layout for that depth when auto-arrange is on)
 function boundsAtDepth(d) {
@@ -548,15 +538,12 @@ function boundsAtDepth(d) {
   const pos = layoutTargets();
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (const n of all()) {
-    if (depthOf(n) > d) continue;
+    if (depthOf(n) > d || inShut(n)) continue;
     const s = size(n.id), p = pos ? pos[n.id] : n;
     x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y);
     x1 = Math.max(x1, p.x + s.w); y1 = Math.max(y1, p.y + s.h);
   }
-  for (const sec of allSections()) {
-    x0 = Math.min(x0, sec.x); y0 = Math.min(y0, sec.y);
-    x1 = Math.max(x1, sec.x + sec.w); y1 = Math.max(y1, sec.y + sec.h);
-  }
+  for (const b of Object.values(framesAt(pos))) { x0 = Math.min(x0, b.x0); y0 = Math.min(y0, b.y0); x1 = Math.max(x1, b.x1); y1 = Math.max(y1, b.y1); }
   forcedDepth = null;
   return { x0, y0, x1, y1 };
 }
@@ -570,10 +557,12 @@ function fitAll(animate = true) {
   // show the deepest level whose whole tree still fits on screen
   for (let d = deepest; d >= 1; d--) {
     k = view().k;
-    for (let it = 0; it < 4; it++) { // notes grow when zoomed out, so settle on a zoom
+    for (let it = 0; it < 12; it++) { // notes grow and make way when zoomed out, so settle on a zoom
       applyScales(k); measure();
       ({ x0, y0, x1, y1 } = boundsAtDepth(d));
+      const was = k;
       k = Math.min(1.1, Math.max(MIN_K, Math.min(W / (x1 - x0), H / (y1 - y0))));
+      if (Math.abs(k / was - 1) < 0.004) break;
     }
     if (d === 1 || k >= fullZoom(d)) { k = Math.max(k, fullZoom(d)); if (d < deepest) k = Math.min(k, startZoom(d + 1) - 0.001); break; }
   }
@@ -583,7 +572,7 @@ function fitAll(animate = true) {
     y: top + (innerHeight - top) / 2 - ((y0 + y1) / 2) * k,
   };
   applyScales(view().k, true); measure();
-  if (animate) animateView(target); else { Object.assign(view(), target); viewChanged(); }
+  if (animate) animateView(target); else { cancelAnimationFrame(viewAnim); viewAnimating = true; Object.assign(view(), target); viewChanged(); viewAnimating = false; } // exactly there: no note is held still under the cursor
 }
 function ensureVisible(id) {
   const n = N(id); if (!n) return;
@@ -610,7 +599,7 @@ function renderNode(n, el) {
   el.classList.toggle('msel', multi.has(n.id));
   const folded = kids.length > 0 && kidsP(n) < 1; // +N stays until the children have fully unfolded
   el.classList.toggle('collapsed', folded && !foldedByHand(n.id)); // the stacked-card look hints at notes the zoom folded; folded by hand they are simply gone
-  const pv = n.id === editingId || n.id === freshId || folding.has(n.id) ? 1 : pOf(n) >= 1 ? 1 : 0;
+  const pv = n.id === editingId || n.id === freshId || folding.has(n.id) ? 1 : isHidden(n) ? 0 : 1;
   el.style.setProperty('--p', pv);
   el.classList.toggle('zhide', pv <= 0);
   el.classList.toggle('folding', folding.has(n.id));
@@ -660,6 +649,10 @@ function renderNode(n, el) {
   } else if (jb) jb.remove();
 }
 function render() {
+  if (doc.shut) { // what was selected went into a collapsed section
+    if (selectedId && selectedId !== editingId && selectedId !== freshId && N(selectedId) && inShut(N(selectedId))) selectedId = null;
+    for (const m of multi) if (N(m) && inShut(N(m))) multi.delete(m);
+  }
   const live = new Set();
   for (const n of all()) {
     live.add(n.id);
@@ -724,7 +717,7 @@ function cull() {
     const n = N(id); if (!n) continue;
     const isGone = goneNow.has(id);
     if (pinnedNote(id)) { if (isGone) ungone(id); continue; }
-    if (pOf(n) < 1) { if (!isGone) swept = true; continue; } // folded: fades, then sweepGone takes it
+    if (isHidden(n)) { if (!isGone) swept = true; continue; } // folded: fades, then sweepGone takes it
     const z = size(id), on = n.x < x1 && n.x + z.w > x0 && n.y < y1 && n.y + z.h > y0;
     if (on) { if (isGone) ungone(id); } else if (!isGone) gone(id);
   }
@@ -744,7 +737,7 @@ function sizeUp(ids) {
     const n = N(id), el = els[id]; if (!n || !el) continue;
     const inTree = isTree(n), key = sizeKey(n, inTree);
     if (unrolling.has(id)) continue; // its description is still opening: the size taken before that stands
-    if (sizedAt[id] === key && sizedText[id] === textKey(n)) continue;
+    if (sizeCache[id] && sizedAt[id] === key && sizedText[id] === textKey(n)) continue;
     const old = sizeCache[id], was = sizedAt[id], sc = scaleNow[id] || 1;
     // everything in a note is sized in em, so a known size at another zoom scales with the note's scale
     if (old && was && sizedText[id] === textKey(n) && was.slice(was.indexOf('|')) === key.slice(key.indexOf('|')) && goneNow.has(id) && measuredScale[id]) {
@@ -773,7 +766,7 @@ function measure() {
   for (const id in els) {
     const n = N(id);
     if (goneNow.has(id) || unrolling.has(id)) continue; // off the page: sizeUp answers for it
-    if (n && !pinnedNote(id) && pOf(n) <= 0 && els[id].classList.contains('zhide')) continue; // folded away, fading
+    if (n && !pinnedNote(id) && (pOf(n) <= 0 || inShut(n)) && els[id].classList.contains('zhide')) continue; // folded away, fading
     todo.push(id);
     els[id].style.width = n && tree.has(id) ? treeWidth(n) : '';
   }
@@ -786,7 +779,6 @@ function measure() {
     }
     measuredScale[id] = sc; sizeCache[id] = z;
   }
-  spreadZoom();
 }
 // In files and undo steps a free note's x,y is its top-left corner at 100% zoom; on screen it is kept centred on the same spot.
 const measuredScale = {};
@@ -794,115 +786,167 @@ const freeOff = n => { const sc = scaleNow[n.id] || 1, z = sizeCache[n.id]; retu
 function canonNodes() {
   const out = {}, r = v => Math.round(v * 100) / 100;
   for (const n of all()) {
-    const o = freeOff(n), a = spreadOf[n.id] && spreadAt[spreadOf[n.id]];
+    const o = freeOff(n), a = spreadAt[rootOf(n).id];
     const dx = (o ? o.x : 0) - (a ? a.x : 0), dy = (o ? o.y : 0) - (a ? a.y : 0);
     out[n.id] = dx || dy ? { ...n, x: r(n.x + dx), y: r(n.y + dy) } : n;
   }
   return out;
 }
 function fromCanon() {
+  sizeUp(roots().map(r => r.id)); // also the ones that are off the page: their place depends on their size
   for (const n of all()) { const o = freeOff(n); if (!o) continue; n.x -= o.x; n.y -= o.y; if (els[n.id]) { els[n.id].style.left = n.x + 'px'; els[n.id].style.top = n.y + 'px'; } }
+  if (spreadRaw) { spreadRaw = false; for (const r of roots()) spreadAt[r.id] = { x: 0, y: 0 }; if (scaleK < 1) settleLayout(); }
   drawEdges();
 }
-/* ---- sections keep their distance when zoomed out ----
-   Notes grow when zoomed out, so each section's frame grows too. Sections that would come closer than they are at 100%
-   push each other apart (each with all its notes), so the gaps between them stay as they are at 100%.
+/* ---- nothing overlaps when zoomed out ----
+   Notes grow when zoomed out. Free notes, whole trees and section frames that would run into each other make way, inside
+   each section first and then around it. Sections side by side also keep the gap they have at 100%.
    On screen only: files and undo keep positions at 100% (canonNodes takes the shift back out). */
-const spreadAt = {}; // unit -> {x, y}: how far its notes are shifted now
-const spreadOf = {}; // note id -> its unit
-let spreadK = null;
-function spreadReset() { for (const u in spreadAt) delete spreadAt[u]; for (const id in spreadOf) delete spreadOf[id]; spreadK = null; }
-function spreadUnits() {
-  const units = new Map();
-  for (const n of all()) {
-    let r = n, g = 0; while (r.parentId && N(r.parentId) && g++ < 60) r = N(r.parentId);
-    let sid = effSec(r), sec = sid && SEC(sid); g = 0;
-    while (sec && sec.parent && SEC(sec.parent) && g++ < 20) sec = SEC(sec.parent);
-    const key = sec ? 's:' + sec.id : 'n:' + r.id;
-    let u = units.get(key); if (!u) units.set(key, u = { key, sec: !!sec, root: {}, ids: [] });
-    u.ids.push(n.id); spreadOf[n.id] = key;
-  }
-  return units;
+const spreadAt = {}; // root or free note -> {x, y}: how far it (with its tree) is shifted now
+const placedByHand = new Map(); // roots just dropped somewhere -> the group they were dragged in: they stay where they were dropped
+let spreadRaw = false; // positions were just read from a file or an undo step (fromCanon has not run yet)
+const NOTE_GAP = 14; // screen pixels kept between notes when zoomed out
+function spreadReset() { for (const id in spreadAt) delete spreadAt[id]; placedByHand.clear(); spreadRaw = true; }
+const boxUnion = (a, b) => ({ x0: Math.min(a.x0, b.x0), x1: Math.max(a.x1, b.x1), y0: Math.min(a.y0, b.y0), y1: Math.max(a.y1, b.y1) });
+const boxMove = (b, x, y) => ({ x0: b.x0 + x, x1: b.x1 + x, y0: b.y0 + y, y1: b.y1 + y });
+// a section's frame around the box of what is in it
+function frameBox(b, sec, m) {
+  const q = sec.pad || { l: 0, t: 0, r: 0, b: 0 };
+  return { x0: b.x0 - SEC_PAD * m - q.l, x1: b.x1 + SEC_PAD * m + q.r, y0: b.y0 - SEC_TOP * m - q.t, y1: b.y1 + SEC_PAD * m + q.b };
 }
-// for each unit: its box as it is now (B1) and as it would be at 100% zoom (B0), both with the shift it has now
-function spreadBoxes(u, m) {
-  const b0 = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity }, b1 = { ...b0 };
-  const add = (b, cx, cy, hw, hh) => { b.x0 = Math.min(b.x0, cx - hw); b.x1 = Math.max(b.x1, cx + hw); b.y0 = Math.min(b.y0, cy - hh); b.y1 = Math.max(b.y1, cy + hh); };
-  const c100 = {}; // centre at 100% of each note
-  const centre100 = n => {
-    if (c100[n.id]) return c100[n.id];
-    const z = size(n.id), sc = scaleNow[n.id] || 1, cx = n.x + z.w / 2, cy = n.y + z.h / 2;
-    let c;
-    if (n.parentId && N(n.parentId)) { // a tree note: its distance from the root shrinks back with its scale
-      let r = n, g = 0; while (r.parentId && N(r.parentId) && g++ < 60) r = N(r.parentId);
-      const rz = size(r.id), rc = centre100(r);
-      c = { x: rc.x + (cx - (r.x + rz.w / 2)) / sc, y: rc.y + (cy - (r.y + rz.h / 2)) / sc };
-    } else c = { x: cx, y: cy }; // a root or a free note keeps its centre
-    return (c100[n.id] = c);
+// a collapsed section takes only the room of its title
+function shutBox(b, sec, m) {
+  if (!isShut(sec.id)) return b;
+  const z = shutSize[sec.id] || SHUT_SIZE;
+  return { x0: b.x0, y0: b.y0, x1: b.x0 + z.w * m, y1: b.y0 + z.h * m };
+}
+// Moves boxes apart. Each item has its box at 100% (b0) and now (b1); returns how far each goes.
+// Two boxes stay apart along the side that separates them best at 100%. That gives every axis a fixed order, so one sweep
+// that only pushes forward and one that only pushes back each clear every overlap, and so does the middle of the two.
+// links: arrows between items. Notes in line with each other move as one along that axis, so a straight arrow stays straight;
+// an arrow keeps room to be drawn, and one that turns a corner beside other notes keeps its proportions, so it stays clear of them.
+const ARROW_GAP = 30, IN_LINE = 24; // screen pixels an arrow keeps; how far off a joined note may be and still count as in line
+function pushApart(items, k, links) {
+  const n = items.length, gap = NOTE_GAP / k, ramp = Math.min(1, (1 - k) / 0.15); // notes overlapping at 100% come apart gradually
+  const c0 = items.map(i => ({ x: (i.b0.x0 + i.b0.x1) / 2, y: (i.b0.y0 + i.b0.y1) / 2 })), c1 = items.map(i => ({ x: (i.b1.x0 + i.b1.x1) / 2, y: (i.b1.y0 + i.b1.y1) / 2 }));
+  const half = (b, ax) => (ax === 'x' ? b.x1 - b.x0 : b.y1 - b.y0) / 2;
+  const h0 = { x: items.map(i => half(i.b0, 'x')), y: items.map(i => half(i.b0, 'y')) }, h1 = { x: items.map(i => half(i.b1, 'x')), y: items.map(i => half(i.b1, 'y')) };
+  const apart = (i, j, ax) => Math.abs(c0[j][ax] - c0[i][ax]) / (h0[ax][i] + h0[ax][j]); // 1 and up: clear of each other along ax at 100%
+  const other = { x: 'y', y: 'x' }, out = items.map(() => ({ x: 0, y: 0 }));
+  // the least distance between two items, by pair
+  const asked = { x: new Map(), y: new Map() }, ask = (ax, i, j, d) => { const key = i < j ? i * n + j : j * n + i; asked[ax].set(key, Math.max(asked[ax].get(key) || 0, d)); };
+  const corners = [];
+  for (const { i, j, a, b } of links) {
+    const g0 = { x: Math.abs(c0[j].x - c0[i].x) - h0.x[i] - h0.x[j], y: Math.abs(c0[j].y - c0[i].y) - h0.y[i] - h0.y[j] };
+    for (const ax of ['x', 'y']) if (g0[ax] >= IN_LINE || (g0[ax] > 0 && g0[other[ax]] <= 0)) ask(ax, i, j, h1[ax][i] + h1[ax][j] + Math.min(g0[ax], ARROW_GAP / k));
+    const ax = g0.x >= IN_LINE || g0.x >= g0.y ? 'x' : 'y', ot = other[ax]; if (g0[ax] <= 0 || Math.abs(b[ot + '0'] - a[ot + '0']) <= IN_LINE) continue;
+    const [p, q] = c0[i][ax] < c0[j][ax] ? [i, j] : [j, i], from = c0[p][ax] - h0[ax][p], to = c0[q][ax] + h0[ax][q], lo = Math.min(a[ot + '0'], b[ot + '0']), hi = Math.max(a[ot + '0'], b[ot + '0']);
+    const beside = items.map((_, m) => m).filter(m => m !== p && m !== q && c0[m][ax] + h0[ax][m] > from && c0[m][ax] - h0[ax][m] < to && c0[m][ot] + h0[ot][m] > lo && c0[m][ot] - h0[ot][m] < hi);
+    if (!beside.length) continue;
+    const grown = Math.max(...[p, q, ...beside].map(m => h1[ax][m] / h0[ax][m])), keep = (u, v) => { const g = c0[v][ax] - h0[ax][v] - c0[u][ax] - h0[ax][u]; if (g > 0) ask(ax, u, v, h1[ax][u] + h1[ax][v] + g * grown); };
+    keep(p, q); for (const m of beside) { keep(p, m); keep(m, q); corners.push({ ax, grown, m, by: apart(p, m, ax) < 1 ? p : apart(m, q, ax) < 1 ? q : -1 }); }
+  }
+  // who moves as one: lines[ax][i] = its line, with where i sits on it (at)
+  const lines = {};
+  for (const ax of ['x', 'y']) {
+    const ot = other[ax], line = lines[ax] = items.map((_, i) => ({ of: [i] })), at = items.map(() => 0);
+    const join = (i, j, d) => { // j ends up d further along ax than i
+      const A = line[i], B = line[j]; if (A === B) return;
+      for (const p of A.of) for (const q of B.of) if (apart(p, q, ot) < 1 || (lines.x !== line && lines.x[p] === lines.x[q])) return; // those two need this axis to stay clear of each other
+      const by = at[i] + d - at[j]; for (const q of B.of) { at[q] += by; line[q] = A; A.of.push(q); }
+    };
+    for (const L of links) { const d = L.b[ax + '0'] - L.a[ax + '0']; if (Math.abs(d) <= IN_LINE) join(L.i, L.j, d + L.a[ax + '1'] - L.b[ax + '1']); }
+    for (const c of corners) if (c.ax === ax && c.by >= 0 && !items[c.m].sec && !items[c.by].sec) join(c.by, c.m, (c0[c.m][ax] - c0[c.by][ax]) * c.grown); // above or below an end of a line that turns there
+    const byPlace = items.map((_, i) => i).filter(i => !items[i].sec).sort((a, b) => c0[a][ax] - c0[b][ax]); // and notes lined up without an arrow
+    for (let p = 1; p < n && p < byPlace.length; p++) { const i = byPlace[p - 1], j = byPlace[p], d = c0[j][ax] - c0[i][ax]; if (d <= 2) join(i, j, d); }
+    line.at = at;
+  }
+  for (const ax of ['x', 'y']) {
+    const ot = other[ax], line = lines[ax], at = line.at;
+    const pairs = [];
+    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+      if (line[i] === line[j]) continue; // the other side keeps them apart
+      const w0 = h0[ax][i] + h0[ax][j], w1 = h1[ax][i] + h1[ax][j], dd = c0[j][ax] - c0[i][ax], d = Math.abs(dd), t = d / w0, to = apart(i, j, ot), extra = asked[ax].get(i * n + j);
+      let need = extra || 0;
+      if (lines[ot][i] === lines[ot][j] || t > to || (t === to && ax === 'y')) { // this side separates them best
+        const g0 = d - w0, facing = items[i].sec && items[j].sec && to < 1;
+        const g = facing ? Math.max(g0, 0) : Math.min(gap, Math.max(g0, 0) + gap * ramp);
+        need = Math.max(need, g + (t >= 1 ? w1 : w1 * (t + (1 - t) * ramp)));
+      } else if (!extra) continue;
+      if (dd >= 0) pairs.push([i, j, need]); else pairs.push([j, i, need]);
+    }
+    // the lines in order along the axis. Two lines that would each have to come first can't both stay whole: the longest is let go
+    let order;
+    for (;;) {
+      const next = new Map(), wait = new Map(); for (const l of line) { next.set(l, new Set()); wait.set(l, 0); }
+      for (const [i, j] of pairs) if (line[i] !== line[j] && !next.get(line[i]).has(line[j])) { next.get(line[i]).add(line[j]); wait.set(line[j], wait.get(line[j]) + 1); }
+      order = [...wait.keys()].filter(l => !wait.get(l));
+      for (let p = 0; p < order.length; p++) for (const l of next.get(order[p])) { wait.set(l, wait.get(l) - 1); if (!wait.get(l)) order.push(l); }
+      if (order.length === wait.size) break;
+      const stuck = [...wait.keys()].filter(l => wait.get(l) > 0 && l.of.length > 1).reduce((a, b) => (b.of.length > a.of.length ? b : a));
+      for (const i of stuck.of) { line[i] = { of: [i] }; at[i] = 0; }
+      for (const i of stuck.of) for (const j of stuck.of) if (i < j) { const dd = c0[j][ax] - c0[i][ax], g0 = Math.abs(dd) - h0[ax][i] - h0[ax][j]; if (g0 >= 0 && apart(i, j, ax) > apart(i, j, ot)) pairs.push([dd >= 0 ? i : j, dd >= 0 ? j : i, h1[ax][i] + h1[ax][j] + Math.min(g0, gap)]); }
+    }
+    const rank = new Map(order.map((l, p) => [l, p])), fwd = new Map(), back = new Map();
+    for (const l of order) { const v = l.of.reduce((t, i) => t + (items[i].sec ? c0 : c1)[i][ax] - at[i], 0) / l.of.length; fwd.set(l, v); back.set(l, v); }
+    pairs.sort((a, b) => rank.get(line[a[0]]) - rank.get(line[b[0]]));
+    for (const [i, j, need] of pairs) { const v = fwd.get(line[i]) + at[i] + need - at[j]; if (v > fwd.get(line[j])) fwd.set(line[j], v); }
+    pairs.sort((a, b) => rank.get(line[b[1]]) - rank.get(line[a[1]]));
+    for (const [i, j, need] of pairs) { const v = back.get(line[j]) + at[j] - need - at[i]; if (v < back.get(line[i])) back.set(line[i], v); }
+    items.forEach((it, i) => { out[i][ax] = (fwd.get(line[i]) + back.get(line[i])) / 2 + at[i] - c1[i][ax]; });
+  }
+  return out;
+}
+// bodies: root id -> {b0, b1} where it sits at 100%. arrows: the two notes each joins. Returns root id -> shift.
+function spreadShifts(bodies, k, arrows) {
+  const m = 1 / k, shift = {}, groups = new Map();
+  const at = id => { let g = groups.get(id); if (!g) { groups.set(id, g = { items: [], roots: [] }); if (id) { const sec = SEC(id); at(sec.parent && SEC(sec.parent) && !secInside(sec.parent, id) ? sec.parent : null); } } return g; };
+  at(null);
+  for (const id in bodies) { const g = at(effSec(N(id)) || null); g.items.push({ ...bodies[id], roots: [id] }); shift[id] = { x: 0, y: 0 }; }
+  const solve = g => {
+    const where = new Map(); g.items.forEach((it, i) => { for (const r of it.roots) where.set(r, i); });
+    const links = [];
+    for (const [a, b] of arrows) {
+      const i = where.get(a.r), j = where.get(b.r); if (i === undefined || j === undefined || i === j) continue;
+      const end = (e, it) => ({ x0: e.x0, y0: e.y0, x1: e.x1 + shift[e.r].x - (it.b1.x0 + it.b1.x1) / 2, y1: e.y1 + shift[e.r].y - (it.b1.y0 + it.b1.y1) / 2 }); // now: from the middle of its box
+      links.push({ i, j, a: end(a, g.items[i]), b: end(b, g.items[j]) });
+    }
+    const by = pushApart(g.items, k, links);
+    g.items.forEach((it, i) => { it.b1 = boxMove(it.b1, by[i].x, by[i].y); for (const r of it.roots) { shift[r].x += by[i].x; shift[r].y += by[i].y; } });
   };
-  for (const id of u.ids) {
-    const n = N(id); if (!n || isHidden(n)) continue;
-    const z = size(id), sc = scaleNow[id] || 1, c = centre100(n);
-    add(b1, n.x + z.w / 2, n.y + z.h / 2, z.w / 2, z.h / 2);
-    add(b0, c.x, c.y, z.w / sc / 2, z.h / sc / 2);
-  }
-  if (b1.x0 === Infinity) return null;
-  if (u.sec) { // the frame around them
-    b0.x0 -= SEC_PAD; b0.x1 += SEC_PAD; b0.y0 -= SEC_TOP; b0.y1 += SEC_PAD;
-    b1.x0 -= SEC_PAD * m; b1.x1 += SEC_PAD * m; b1.y0 -= SEC_TOP * m; b1.y1 += SEC_PAD * m;
-  }
-  return { b0, b1 };
-}
-function shiftUnit(u, dx, dy) {
-  for (const id of u.ids) { const n = N(id); n.x += dx; n.y += dy; if (els[id]) { els[id].style.left = n.x + 'px'; els[id].style.top = n.y + 'px'; } }
-}
-function spreadAll() {
-  if (!doc.sections || !allSections().length) { if (Object.keys(spreadAt).length) { for (const u of spreadUnits().values()) { const a = spreadAt[u.key]; if (a) shiftUnit(u, -a.x, -a.y); } spreadReset(); } return; }
-  const k = spreadK, m = Math.max(1, 1 / k);
-  const units = [...spreadUnits().values()], geo = new Map();
-  for (const u of units) {
-    const g = spreadBoxes(u, m); if (!g) continue;
-    const a = spreadAt[u.key] || { x: 0, y: 0 };
-    geo.set(u, {
-      c0: { x: (g.b0.x0 + g.b0.x1) / 2 - a.x, y: (g.b0.y0 + g.b0.y1) / 2 - a.y }, // centre at 100%
-      c1: { x: (g.b1.x0 + g.b1.x1) / 2 - a.x, y: (g.b1.y0 + g.b1.y1) / 2 - a.y }, // centre now, before any shift
-      w0: g.b0.x1 - g.b0.x0, h0: g.b0.y1 - g.b0.y0, w1: g.b1.x1 - g.b1.x0, h1: g.b1.y1 - g.b1.y0,
+  for (const id of [...groups.keys()].filter(Boolean).sort((a, b) => secDepth(SEC(b)) - secDepth(SEC(a)))) { // innermost first
+    const g = groups.get(id), sec = SEC(id); if (!g.items.length) continue;
+    solve(g);
+    at(sec.parent && SEC(sec.parent) && !secInside(sec.parent, id) ? sec.parent : null).items.push({
+      sec: true, roots: g.items.flatMap(i => i.roots),
+      b0: shutBox(frameBox(g.items.map(i => i.b0).reduce(boxUnion), sec, 1), sec, 1), b1: shutBox(frameBox(g.items.map(i => i.b1).reduce(boxUnion), sec, m), sec, m),
     });
   }
-  // every frame starts on its place at 100%; two frames that now come closer than they are at 100% push each other
-  // apart (half each) along the side they face, until every gap is back to what it is at 100%
-  const secs = units.filter(u => u.sec && geo.has(u)).map(u => { const g = geo.get(u); return { u, g, p: { ...g.c0 } }; });
-  if (k < 1) for (let it = 0; it < 40; it++) {
-    let moved = false;
-    for (let i = 0; i < secs.length; i++) for (let j = i + 1; j < secs.length; j++) {
-      const A = secs[i], B = secs[j], ga = A.g, gb = B.g;
-      const gx0 = Math.abs(gb.c0.x - ga.c0.x) - (ga.w0 + gb.w0) / 2, gy0 = Math.abs(gb.c0.y - ga.c0.y) - (ga.h0 + gb.h0) / 2;
-      if (gx0 < 0 && gy0 < 0) continue; // overlapping already at 100%
-      const ax = gx0 >= gy0 ? 'x' : 'y', ox = ax === 'x' ? 'y' : 'x', sz = { x: 'w1', y: 'h1' };
-      const gapOther = Math.abs(B.p[ox] - A.p[ox]) - (ga[sz[ox]] + gb[sz[ox]]) / 2;
-      if (gapOther >= Math.max(ax === 'x' ? gy0 : gx0, 0)) continue; // side by side only diagonally: no need
-      const need = Math.max(ax === 'x' ? gx0 : gy0, 0) + (ga[sz[ax]] + gb[sz[ax]]) / 2;
-      const d = B.p[ax] - A.p[ax], have = Math.abs(d);
-      if (have >= need - 0.01) continue;
-      const dir = d !== 0 ? Math.sign(d) : Math.sign(gb.c0[ax] - ga.c0[ax]) || 1, push = (need - have) / 2;
-      A.p[ax] -= dir * push; B.p[ax] += dir * push; moved = true;
-    }
-    if (!moved) break;
-  }
-  const at = new Map(secs.map(q => [q.u, q.p]));
-  for (const u of units) {
-    const g = geo.get(u); if (!g) continue;
-    const a = spreadAt[u.key] || { x: 0, y: 0 }, p = at.get(u) || g.c0;
-    const t = k >= 1 ? { x: 0, y: 0 } : { x: p.x - g.c1.x, y: p.y - g.c1.y };
-    if (Math.abs(t.x - a.x) > 0.01 || Math.abs(t.y - a.y) > 0.01) shiftUnit(u, t.x - a.x, t.y - a.y);
-    spreadAt[u.key] = t;
+  solve(groups.get(null));
+  return shift;
+}
+// put everything where the layout wants it, at once
+function settleLayout() {
+  cancelAnimationFrame(layoutAnim);
+  const pos = layoutTargets();
+  for (const id in pos) {
+    const n = N(id); if (!n) continue;
+    putAt(n, pos[id]);
+    if (!goneNow.has(id) && els[id]) { els[id].style.left = n.x + 'px'; els[id].style.top = n.y + 'px'; }
   }
 }
-// after the notes were measured at a new zoom
-function spreadZoom() {
-  const k = scaleK; if (k === spreadK || noteDragging() || (dragState && dragState.type === 'section-move')) return;
-  spreadK = k; spreadAll();
+// the frame of each section for notes placed at pos
+function framesAt(pos) {
+  const m = Math.max(1, 1 / scaleK), boxes = {}, out = {};
+  const add = (id, b) => { boxes[id] = boxes[id] ? boxUnion(boxes[id], b) : b; };
+  for (const n of all()) { const es = effSec(n), v = es && shownAs(n), p = v && pos[v.id]; if (p) { const z = size(v.id); add(es, { x0: p.x, y0: p.y, x1: p.x + z.w + badgeRoom(v), y1: p.y + z.h }); } }
+  for (const sec of allSections().sort((a, b) => secDepth(b) - secDepth(a))) {
+    out[sec.id] = shutBox(boxes[sec.id] ? frameBox(boxes[sec.id], sec, m) : { x0: sec.x, y0: sec.y, x1: sec.x + sec.w, y1: sec.y + sec.h }, sec, m);
+    if (sec.parent && SEC(sec.parent)) add(sec.parent, out[sec.id]);
+  }
+  return out;
 }
+const badgeRoom = n => (hasKids(n.id) && kidsHidden(n) ? 52 * (scaleNow[n.id] || 1) : 0); // the +N beside a note
 
 function edgePath(p, c) {
   const ps = size(p.id), cs = size(c.id);
@@ -925,7 +969,7 @@ function drawEdges() {
   for (const k in els) if (!goneNow.has(k)) els[k].classList.toggle('dim', !!keep && !keep.has(k));
   let html = '';
   for (const n of all()) {
-    if (!n.parentId || !N(n.parentId) || isHidden(n)) continue;
+    if (!n.parentId || !N(n.parentId) || isHidden(n) || inShut(N(n.parentId))) continue;
     const p = N(n.parentId);
     const c = colorOf(n);
     const hl = selectedId && (selectedId === n.id || selectedId === p.id);
@@ -1047,13 +1091,15 @@ function focusSection(sid) {
   if (editingId) commitEdit();
   if (selectedId) select(null);
   const pad = 80, top = 44, W = innerWidth - pad * 2, H = innerHeight - top - pad * 2;
-  let k = view().k, sec = SEC(sid);
-  for (let it = 0; it < 4; it++) { // notes grow when zoomed out, so settle on a zoom
-    applyScales(k); measure(); fitSections(); sec = SEC(sid);
-    k = Math.min(1.1, Math.max(MIN_K, Math.min(W / sec.w, H / sec.h)));
+  let k = view().k, b;
+  for (let it = 0; it < 12; it++) { // notes grow and make way when zoomed out, so settle on a zoom
+    const was = k;
+    applyScales(k); measure(); b = framesAt(layoutTargets())[sid];
+    k = Math.min(1.1, Math.max(MIN_K, Math.min(W / (b.x1 - b.x0), H / (b.y1 - b.y0))));
+    if (Math.abs(k / was - 1) < 0.004) break;
   }
-  const target = { k, x: innerWidth / 2 - (sec.x + sec.w / 2) * k, y: top + (innerHeight - top) / 2 - (sec.y + sec.h / 2) * k };
-  applyScales(view().k, true); measure(); fitSections();
+  const target = { k, x: innerWidth / 2 - (b.x0 + b.x1) / 2 * k, y: top + (innerHeight - top) / 2 - (b.y0 + b.y1) / 2 * k };
+  applyScales(view().k, true); measure();
   animateView(target, 420);
   setTimeout(() => selectSection(sid), 430);
 }
@@ -1062,6 +1108,7 @@ function focusSection(sid) {
 let jumpHistory = [];
 function focusNote(id, fromId) {
   const n = N(id); if (!n) return;
+  openAround(id);
   clearFocus();
   if (editingId) commitEdit();
   const d = depthOf(n);
@@ -1172,6 +1219,7 @@ function setMulti(ids) {
   for (const k in els) els[k].classList.toggle('msel', multi.has(k));
 }
 function select(id) {
+  if (id && N(id)) openAround(id);
   if (id !== selectedId && modLive.size) queueMicrotask(() => modEmit('select', id));
   if (multi.size && !(id && multi.has(id))) setMulti([]);
   if (editingId && editingId !== id) commitEdit();
@@ -1235,7 +1283,7 @@ function paintRootMarkers() {
     const vr = { left: v0.left, right: v0.right, top, bottom: v0.bottom, width: v0.width, height: v0.bottom - top };
     const cx = vr.left + vr.width / 2, cy = vr.top + vr.height / 2;
     for (const r of roots()) {
-      if (!els[r.id]) continue;
+      if (!els[r.id] || inShut(r)) continue;
       const z = size(r.id), a = toScreen(r.x, r.y), b = toScreen(r.x + z.w, r.y + z.h);
       if (b.x > vr.left && a.x < vr.right && b.y > vr.top && a.y < vr.bottom) continue; // on screen
       const tx = (a.x + b.x) / 2, ty = (a.y + b.y) / 2, dx = tx - cx, dy = ty - cy;
@@ -1725,19 +1773,24 @@ function setColor(id, c) { const n = N(id); if (!n || (colorKey(n) || 'none') ==
 // zoom in on a note just enough to show its children, centred on its branch
 function zoomToBranch(id, instant) {
   const n = N(id); if (!n) return;
+  openAround(id);
   clearFocus();
   const ids = [id, ...descendants(id).filter(d => depthOf(N(d)) <= depthOf(n) + 1)];
   forcedDepth = Math.max(maxDepth(), depthOf(n) + 1);
-  const pos = layoutTargets(); // where things will sit once revealed
-  forcedDepth = null;
-  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  for (const d of ids) {
-    const m = pos ? pos[d] : N(d), s = size(d);
-    x0 = Math.min(x0, m.x); y0 = Math.min(y0, m.y); x1 = Math.max(x1, m.x + s.w); y1 = Math.max(y1, m.y + s.h);
-  }
   const need = fullZoom(depthOf(n) + 1) + 0.02;
-  const fit = Math.min((innerWidth - 160) / (x1 - x0), (innerHeight - 200) / (y1 - y0));
-  const k = Math.min(MAX_K, Math.max(need, view().k, Math.min(fit, 1.1)));
+  let x0, y0, x1, y1, k = view().k;
+  for (let it = 0; it < 2; it++) { // where things will sit once revealed, first at this zoom and then at the one it leads to
+    if (it) { applyScales(k); measure(); }
+    const pos = layoutTargets();
+    x0 = Infinity; y0 = Infinity; x1 = -Infinity; y1 = -Infinity;
+    for (const d of ids) {
+      const m = pos ? pos[d] : N(d), s = size(d);
+      x0 = Math.min(x0, m.x); y0 = Math.min(y0, m.y); x1 = Math.max(x1, m.x + s.w); y1 = Math.max(y1, m.y + s.h);
+    }
+    if (!it) k = Math.min(MAX_K, Math.max(need, k, Math.min((innerWidth - 160) / (x1 - x0), (innerHeight - 200) / (y1 - y0), 1.1)));
+  }
+  forcedDepth = null;
+  applyScales(view().k, true); measure();
   const target = { k, x: innerWidth / 2 - ((x0 + x1) / 2) * k, y: 22 + innerHeight / 2 - ((y0 + y1) / 2) * k };
   if (instant) { cancelAnimationFrame(viewAnim); viewAnimating = true; Object.assign(view(), target); viewChanged(); viewAnimating = false; }
   else animateView(target);
@@ -1853,7 +1906,7 @@ function reparent(id, newParent) {
 /* ---------------- tidy layout ---------------- */
 
 /* ---- hand placement: with auto-arrange off, a dragged note keeps a nudge from its arranged spot,
-   stored per zoom level (how many levels are unfolded), relative to its parent ---- */
+   stored per zoom level (how many levels are unfolded), relative to its parent. `any` holds at every level without its own ---- */
 const lastNudgeY = {};
 const unrolling = new Set();
 // the description mark (top right of a note): keep the note's description open; again to close it
@@ -1877,15 +1930,22 @@ function togglePin(id) {
 function zoomLevel(k = doc.view.k) { let d = 1; while (d < 60 && levelP(d + 1, k) >= 1) d++; return d; }
 function nudgeOf(n, k = doc.view.k) {
   if (!n.nudge) return { x: 0, y: 0 };
-  const L = zoomLevel(k), t = levelP(L + 1, k), a = n.nudge[L] || { x: 0, y: 0 }, b = n.nudge[L + 1] || { x: 0, y: 0 };
+  const L = zoomLevel(k), t = levelP(L + 1, k), any = n.nudge.any || { x: 0, y: 0 }, a = n.nudge[L] || any, b = n.nudge[L + 1] || any;
   return t > 0 ? { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t } : a;
 }
 function addNudge(n, dx, dy) {
-  const L = zoomLevel(), cur = (n.nudge && n.nudge[L]) || { x: 0, y: 0 };
+  const L = zoomLevel(), cur = (n.nudge && (n.nudge[L] || n.nudge.any)) || { x: 0, y: 0 };
   n.nudge = n.nudge || {};
   const x = Math.round(cur.x + dx), y = Math.round(cur.y + dy);
-  if (x || y) n.nudge[L] = { x, y }; else delete n.nudge[L];
+  if (x || y || n.nudge.any) n.nudge[L] = { x, y }; else delete n.nudge[L];
   if (!Object.keys(n.nudge).length) delete n.nudge;
+}
+// a tree note put in a section away from its family stays where it was dropped, at every zoom, so the section only grows around it there
+function holdPlace(n) {
+  const at = { x: n.x, y: n.y };
+  n.nudge = { any: { x: 0, y: 0 } };
+  const p = layoutTargets()[n.id];
+  n.nudge.any = { x: Math.round(at.x - p.x), y: Math.round(at.y - p.y) };
 }
 function layoutTargets(onlyId) {
   if (room && shellSteady() && bodyShell.parentNode === els[room.id]) { room.w = bodyShell.offsetWidth; room.h = bodyShell.offsetHeight; } // the frame as it is at this zoom
@@ -1911,7 +1971,7 @@ function layoutTargets(onlyId) {
   // ...but only a family whose children stack up taller than the note itself: a child or two that fit beside it need no extra room
   const kidsH = {}; // height of a note's stacked children, fully unfolded (set by measureSub)
   const famP = id => (visKids(id).length && kidsH[id] > size(id).h + 0.5 ? pk(id) : 0);
-  const secM = Math.max(1, 1 / doc.view.k);
+  const secM = Math.max(1, 1 / scaleK);
   const secMemo = new Map();
   const secOf = n => { let v = secMemo.get(n.id); if (v === undefined) { v = effSec(n); secMemo.set(n.id, v); } return v; };
   const gapAfter = (pid, kids, i) => {
@@ -2009,6 +2069,29 @@ function layoutTargets(onlyId) {
   };
   const unionBox = (a, b) => ({ x0: Math.min(a.x0, b.x0), x1: Math.max(a.x1, b.x1), y0: Math.min(a.y0, b.y0), y1: Math.max(a.y1, b.y1) });
   const shiftSub = (id, dy) => { pos[id].y += dy; for (const k of kidsOf(id)) if (pos[k.id]) shiftSub(k.id, dy); };
+  // zoomed out, a branch moved by hand onto the one beside it: the two part just enough. Returns whether anything under id was moved by hand
+  const untangle = id => {
+    const kids = visKids(id).slice(); let moved = false;
+    for (const c of kids) if (untangle(c.id) || c.nudge) moved = true;
+    if (!moved || kids.length < 2) return moved;
+    const gap = 6 * secM, ramp = Math.min(1, (1 - scaleK) / 0.15);
+    const rects = kid => { const out = [], walk = q => { const p = pos[q], s = size(q); out.push({ x0: p.x, x1: p.x + s.w, y0: p.y, y1: p.y + s.h }); for (const c of visKids(q)) walk(c.id); }; walk(kid); return out; };
+    const items = kids.map(c => ({ id: c.id, r: rects(c.id), y: pos[c.id].y + size(c.id).h / 2 })).sort((a, b) => a.y - b.y);
+    // how far b has to sit below where it is, with a where it is, for no note of one to be on a note of the other
+    const need = (a, b) => { let d = 0, hit = false; for (const p of a.r) for (const q of b.r) { if (p.x0 >= q.x1 || q.x0 >= p.x1) continue; d = Math.max(d, p.y1 + gap - q.y0); if (p.y0 < q.y1 && q.y0 < p.y1) hit = true; } return hit ? d : -Infinity; };
+    for (let guard = 0; guard < 20; guard++) {
+      let any = false;
+      for (let i = 0; i < items.length; i++) for (let j = i + 1; j < items.length; j++) {
+        const d = need(items[i], items[j]); if (!(d > 0.01)) continue;
+        any = true;
+        for (let t = j; t < items.length; t++) { items[t].dy = (items[t].dy || 0) + d; for (const q of items[t].r) { q.y0 += d; q.y1 += d; } } // the ones below go along
+      }
+      if (!any) break;
+    }
+    const mid = (items[items.length - 1].dy || 0) / 2; // around the middle, so the family stays beside its parent
+    if (mid) for (const q of items) shiftSub(q.id, ((q.dy || 0) - mid) * ramp);
+    return moved;
+  };
   { // every note this layout gives room to needs a true size, also one that is off the page right now
     const need = [], walk = id => { need.push(id); for (const k of visKids(id)) walk(k.id); };
     if (onlyId) walk(onlyId); else for (const r of roots()) walk(r.id);
@@ -2020,42 +2103,118 @@ function layoutTargets(onlyId) {
     place(onlyId, N(onlyId).x - oo.x, N(onlyId).y - oo.y - (sub[onlyId] - size(onlyId).h) / 2);
     return pos;
   }
-  const rs = roots().sort((a, b) => a.y - b.y || a.x - b.x);
-  const boxes = [], frees = [];
+  // where each root and free note belongs at 100%: its place on screen without the shift it has now
+  const zoomedOut = scaleK < 1, held = noteDragging() || (dragState && dragState.type === 'section-move'); // nothing makes way during a drag
+  const rs = roots(), base = {}, loose = [];
+  for (const id in spreadAt) if (!N(id) || isChild(N(id))) delete spreadAt[id];
+  for (const r of rs) {
+    let a = spreadAt[r.id];
+    if (!held && !spreadRaw && (!a || placedByHand.has(r.id))) {
+      if (zoomedOut) loose.push(r);
+      if (!zoomedOut) a = null;
+      else if (!a) { // a new note: a first guess from the nearest one
+        let bd = Infinity;
+        for (const o of rs) { const b = spreadAt[o.id], d = Math.hypot(o.x - r.x, o.y - r.y); if (b && d < bd) { bd = d; a = b; } }
+      }
+    }
+    base[r.id] = { x: r.x - (a ? a.x : 0), y: r.y - (a ? a.y : 0) - (r.push || 0) };
+  }
+  rs.sort((a, b) => base[a.id].y - base[b.id].y || base[a.id].x - base[b.id].x);
+  const boxes = [], frees = [], members = {};
+  const away = id => inShut(N(id)), allAway = r => (members[r.id] || [r.id]).every(away); // in a collapsed section: nothing outside makes way for it
   shown.length = 0;
   for (const r of rs) {
-    if (!kidsOf(r.id).length) { pos[r.id] = { x: r.x, y: r.y - (r.push || 0) }; frees.push(r); continue; } // free notes stay put (r.push: how far a tree pushed it from there)
+    const at = base[r.id], from = shown.length;
+    if (!kidsOf(r.id).length) { pos[r.id] = { x: at.x, y: at.y }; frees.push(r); continue; } // free notes stay put (r.push: how far a tree pushed it from there)
     measureSub(r.id);
-    const ro = off(r.id), rx = r.x - ro.x; // place() adds the offset back
-    let top = r.y - ro.y - (sub[r.id] - size(r.id).h) / 2;
+    const ro = off(r.id), rx = at.x - ro.x; // place() adds the offset back
+    let top = at.y - ro.y - (sub[r.id] - size(r.id).h) / 2;
     place(r.id, rx, top);
+    members[r.id] = shown.slice(from);
+    if (zoomedOut) { untangle(r.id); continue; } // makes way below, for as long as it is zoomed out
+    if (allAway(r)) continue;
     const box = subBox(r.id), y0 = box.y0; // whole tree as drawn, including groups a section pulled away
     box.y1 += ext[r.id] || 0; // and the open description hanging below it
-    for (let guard = 0; guard < 200; guard++) {
-      const hit = boxes.find(b => box.x0 < b.x1 + 40 && box.x1 > b.x0 - 40 && box.y0 < b.y1 + ROOT_GAP && box.y1 > b.y0 - ROOT_GAP);
-      if (!hit) break;
-      const shift = hit.y1 + ROOT_GAP - box.y0;
-      box.y0 += shift; box.y1 += shift;
-    }
+    clearOf(boxes, box);
     if (box.y0 !== y0) shiftSub(r.id, box.y0 - y0);
     boxes.push(box);
   }
-  if (alignWho) { const who = alignWho; alignWho = null; alignLinked(pos, who); }
-  // a free note makes way (up or down, whichever is nearer) for a tree that unfolds over it, and goes back once there is room again
-  const PAD = 14 * secM, rect = id => { const p = pos[id], s = size(id); return { x0: p.x, x1: p.x + s.w, y0: p.y, y1: p.y + s.h }; };
-  const obst = shown.map(rect);
-  for (const r of frees) {
-    const p = pos[r.id], s = size(r.id), home = (p.home = p.y);
-    const near = obst.filter(o => o.x0 < p.x + s.w + PAD && o.x1 > p.x - PAD);
-    const clear = y => !near.some(o => o.y0 < y + s.h + PAD - 0.01 && o.y1 > y - PAD + 0.01);
-    if (clear(home)) continue;
-    let best = null, cost = Infinity;
-    for (const o of near) for (const y of [o.y0 - PAD - s.h, o.y1 + PAD]) {
-      const c = Math.abs(y - home) * ((r.push || 0) * (y - home) < 0 ? 1.5 : 1); // rather stay on the side it is already on
-      if (c < cost && clear(y)) { best = y; cost = c; }
+  if (!zoomedOut) {
+    if (alignWho) { const who = alignWho; alignWho = null; alignLinked(pos, who); }
+    const rect = id => { const p = pos[id], s = size(id); return { x0: p.x, x1: p.x + s.w, y0: p.y, y1: p.y + s.h }; };
+    const obst = shown.filter(id => !away(id)).map(rect);
+    for (const r of frees) { const p = pos[r.id]; p.home = p.y; if (!away(r.id)) p.y += makeWay(obst, rect(r.id), r.push || 0); }
+    for (const r of rs) { pos[r.id].sx = 0; pos[r.id].sy = 0; }
+  } else if (held || spreadRaw) {
+    for (const r of rs) { const a = spreadAt[r.id] || { x: 0, y: 0 }; for (const id of members[r.id] || [r.id]) { pos[id].x += a.x; pos[id].y += a.y; } pos[r.id].sx = a.x; pos[r.id].sy = a.y; }
+  } else {
+    const full = computeScales(1);
+    // each free note and each tree, as a box now and as it would be at 100% (`rects`: the notes of a tree at 100%)
+    const body = r => {
+      const p0 = pos[r.id], z0 = size(r.id), cx = p0.x + z0.w / 2, cy = p0.y + z0.h / 2, own = secOf(r) || null, rects = [], mid = {};
+      let b0 = null, b1 = null;
+      for (const id of members[r.id] || [r.id]) {
+        const p = pos[id], z = size(id), f = (scaleNow[id] || 1) / (full[id] || 1), badge = badgeRoom(N(id));
+        const nx = cx + (p.x + z.w / 2 - cx) / f, ny = cy + (p.y + z.h / 2 - cy) / f, hw = z.w / f / 2, hh = z.h / f / 2;
+        const framed = secOf(N(id)) && secOf(N(id)) !== own ? 1 : 0; // a section inside the tree has its frame around it
+        mid[id] = { r: r.id, x0: nx, y0: ny, x1: p.x + z.w / 2, y1: p.y + z.h / 2 }; // its centre at 100% and now
+        rects.push({ x0: nx - hw, x1: nx + hw, y0: ny - hh, y1: ny + hh });
+        const a0 = { x0: nx - hw - framed * SEC_PAD, x1: nx + hw + badge / f + framed * SEC_PAD, y0: ny - hh - framed * SEC_TOP, y1: ny + hh + framed * SEC_PAD };
+        const gw = chipNow.has(id) && !members[r.id] ? z.w * (1 / CHIP - 1) / 2 : 0, gh = gw && z.h * (1 / CHIP - 1) / 2; // a chip keeps the room of the note it was, so nothing jumps when it turns into one
+        const a1 = { x0: p.x - gw - framed * SEC_PAD * secM, x1: p.x + z.w + gw + badge + framed * SEC_PAD * secM, y0: p.y - gh - framed * SEC_TOP * secM, y1: p.y + z.h + gh + framed * SEC_PAD * secM };
+        b0 = b0 ? boxUnion(b0, a0) : a0; b1 = b1 ? boxUnion(b1, a1) : a1;
+      }
+      return { b0, b1, rects, mid };
+    };
+    const own = {}; for (const r of rs) own[r.id] = body(r);
+    const mids = Object.assign({}, ...rs.map(r => own[r.id].mid)), arrows = (doc.links || []).filter(L => L.kind === 'flow' && mids[L.a] && mids[L.b] && !isHidden(N(L.a)) && !isHidden(N(L.b)));
+    const off0 = {}; for (const r of rs) off0[r.id] = { x: 0, y: 0 }; // how far a dropped note's place at 100% is from the first guess
+    // the shift of every root for the places off0 gives them
+    const solve = open => {
+      const bodies = {}, obst = [], trees = [], made = {};
+      for (const r of rs) if (allAway(r)) made[r.id] = 0; else if (members[r.id]) { // trees that would lie over each other make way as they do at 100%
+        const o = off0[r.id], b = boxMove(own[r.id].rects.reduce(boxUnion), o.x, o.y), y0 = b.y0;
+        clearOf(trees, b, 0, 0); trees.push(b); made[r.id] = b.y0 - y0;
+        for (const q of own[r.id].rects) obst.push(boxMove(q, o.x, o.y + made[r.id]));
+      }
+      for (const r of frees) if (!allAway(r)) { const o = off0[r.id]; made[r.id] = makeWay(obst, boxMove(own[r.id].rects[0], o.x, o.y), 0); }
+      for (const r of rs) { const o = off0[r.id], w = own[r.id]; bodies[r.id] = { b0: boxMove(w.b0, o.x, o.y + made[r.id]), b1: boxMove(w.b1, o.x, o.y + made[r.id]) }; if (open === r.id) bodies[r.id].b1.y1 += ext[r.id]; }
+      const end = id => { const q = mids[id], o = off0[q.r], dy = o.y + made[q.r]; return { r: q.r, x0: q.x0 + o.x, y0: q.y0 + dy, x1: q.x1 + o.x, y1: q.y1 + dy }; };
+      const sh = spreadShifts(bodies, scaleK, arrows.map(L => [end(L.a), end(L.b)]));
+      for (const id in sh) sh[id].y += made[id];
+      return sh;
+    };
+    if (loose.length) { // what was just dropped or added stays where it is: find the place at 100% that ends up there
+      const sets = new Map();
+      for (const r of loose) { const key = placedByHand.get(r.id) || r; if (!sets.has(key)) sets.set(key, []); sets.get(key).push(r); }
+      let best = null, bestErr = Infinity;
+      for (let it = 0; it < 10 && bestErr > 1; it++) {
+        const sh = solve(), errs = []; let worst = 0;
+        for (const list of sets.values()) { // notes dragged together keep their arrangement
+          const e = { x: 0, y: 0 };
+          for (const r of list) { const b = base[r.id], o = off0[r.id], s = sh[r.id]; e.x += (r.x - b.x - o.x - s.x) / list.length; e.y += (r.y - b.y - o.y - s.y) / list.length; }
+          errs.push(e); worst = Math.max(worst, Math.hypot(e.x, e.y));
+        }
+        if (worst < bestErr) { bestErr = worst; best = loose.map(r => ({ ...off0[r.id] })); }
+        let i = 0; for (const list of sets.values()) { const e = errs[i++]; for (const r of list) { off0[r.id].x += e.x; off0[r.id].y += e.y; } }
+      }
+      loose.forEach((r, i) => { off0[r.id] = best[i]; });
     }
-    if (best !== null) { p.y = best; obst.push(rect(r.id)); }
+    const move = (r, x, y) => { for (const id of members[r.id] || [r.id]) { pos[id].x += x; pos[id].y += y; } };
+    if (alignWho) { // lined up by their places at 100%
+      const who = alignWho; alignWho = null;
+      for (const r of rs) move(r, off0[r.id].x, off0[r.id].y);
+      const was = {}; for (const r of rs) was[r.id] = { x: pos[r.id].x, y: pos[r.id].y };
+      alignLinked(pos, who);
+      for (const r of rs) { const p = pos[r.id], w = was[r.id], dx = p.x - w.x, dy = p.y - w.y; p.x = w.x; p.y = w.y; move(r, -off0[r.id].x, -off0[r.id].y); off0[r.id].x += dx; off0[r.id].y += dy; }
+    }
+    let sh = solve();
+    // an open description takes room too; its own note stays still and the others move away from it
+    const open = room && N(room.id) ? rootOf(N(room.id)).id : null;
+    if (open && ext[open] > 0) { const s1 = solve(open), dx = sh[open].x - s1[open].x, dy = sh[open].y - s1[open].y; for (const id in s1) { s1[id].x += dx; s1[id].y += dy; } sh = s1; }
+    for (const r of rs) { const o = off0[r.id], s = sh[r.id]; move(r, o.x + s.x, o.y + s.y); pos[r.id].sx = s.x; pos[r.id].sy = s.y; }
   }
+  for (const r of rs) for (const id of members[r.id] || NONE) if (!visKids(id).length && kidsOf(id).length) { if (foldedByHand(id)) tuckBadge(id, pos[id]); else tuck(id, pos[id]); } // what is folded away comes along
   // the note in focus: what hangs under it can be scrolled past it (a passing shift, the note itself stays)
   if (focusScroll && focusId && N(focusId) && forcedDepth === null) {
     const dy = focusScroll / doc.view.k;
@@ -2087,6 +2246,30 @@ function alignLinked(pos, who) {
     }
   }
 }
+// moves the box of a tree down until it is clear of the trees already placed
+function clearOf(boxes, box, gx = 40, gy = ROOT_GAP) {
+  for (let guard = 0; guard < 200; guard++) {
+    const hit = boxes.find(b => box.x0 < b.x1 + gx && box.x1 > b.x0 - gx && box.y0 < b.y1 + gy && box.y1 > b.y0 - gy);
+    if (!hit) break;
+    const shift = hit.y1 + ROOT_GAP - box.y0;
+    box.y0 += shift; box.y1 += shift;
+  }
+}
+// a free note makes way (up or down, whichever is nearer) for a tree that unfolds over it, and goes back once there is room again:
+// returns how far it goes, and adds it to what the next ones make way for
+function makeWay(obst, b, pushed) {
+  const PAD = NOTE_GAP, near = obst.filter(o => o.x0 < b.x1 + PAD && o.x1 > b.x0 - PAD);
+  const clear = d => !near.some(o => o.y0 < b.y1 + d + PAD - 0.01 && o.y1 > b.y0 + d - PAD + 0.01);
+  if (clear(0)) return 0;
+  let best = null, cost = Infinity;
+  for (const o of near) for (const d of [o.y0 - PAD - b.y1, o.y1 + PAD - b.y0]) {
+    const c = Math.abs(d) * (pushed * d < 0 ? 1.5 : 1); // rather stay on the side it is already on
+    if (c < cost && clear(d)) { best = d; cost = c; }
+  }
+  if (best === null) return 0;
+  obst.push(boxMove(b, 0, best));
+  return best;
+}
 let layoutAnim = null;
 function tidy() {
   if (editingId) commitEdit();
@@ -2111,10 +2294,12 @@ function anchorNote() {
   }
   return best;
 }
-// put a note where the layout wants it; a free note that made way for a tree remembers how far it went (n.push), so it can go back
+// put a note where the layout wants it (or on its way there, at x,y). A free note that made way for a tree remembers how far it
+// went (n.push), so it can go back; a root or a free note remembers how far it is from its place at 100% (spreadAt)
 function putAt(n, p, x = p.x, y = p.y) {
   n.x = x; n.y = y;
-  const d = p.home === undefined ? 0 : y - p.home;
+  if (p.sx !== undefined) { spreadAt[n.id] = { x: x - (p.x - p.sx), y: y - (p.y - p.sy) }; placedByHand.delete(n.id); }
+  const d = p.home === undefined ? 0 : p.y - p.sy - p.home;
   if (Math.abs(d) > 0.5) n.push = d; else delete n.push;
 }
 const centerOnScreen = id => { const n = N(id), z = size(id); return toScreen(n.x + z.w / 2, n.y + z.h / 2); };
@@ -2159,6 +2344,60 @@ const SEC = id => doc.sections && doc.sections[id];
 const allSections = () => Object.values(doc.sections || {});
 const noteDragging = () => !!dragState && (dragState.type === 'move' || dragState.type === 'link');
 
+/* ---- collapsed sections: just the frame around the title. What is inside keeps its place, unseen, so expanding
+   brings it back as it was. Kept per person in the file (doc.shut), like folded notes, never sent by live sync ---- */
+const isShut = id => !!(doc.shut && doc.shut.includes(id) && SEC(id));
+const secAway = sec => { if (doc.shut) for (let p = sec, g = 0; p && p.parent && SEC(p.parent) && g++ < 20; p = SEC(p.parent)) if (isShut(p.parent)) return true; return false; }; // inside a collapsed one
+const inShut = n => { if (!doc.shut) return false; const es = effSec(n); return !!es && (isShut(es) || secAway(SEC(es))); };
+const SHUT_SIZE = { w: 150, h: 44 };
+const shutSize = {};               // id -> size of the collapsed frame at 100%
+const fullSize = new WeakMap();    // collapsed section -> the size it has expanded (sec.w, sec.h are what shows)
+const canonSections = () => (doc.shut ? Object.fromEntries(Object.entries(doc.sections || {}).map(([id, s]) => [id, fullSize.has(s) ? { ...s, ...fullSize.get(s) } : s])) : doc.sections || {});
+function toggleSection(id) {
+  const sec = SEC(id); if (!sec) return;
+  if (editingId) commitEdit();
+  if (editingSection) finishSectionLabel(true);
+  const on = !isShut(id);
+  if (selectedLink) { selectedLink = null; linkBar.hidden = true; }
+  doc.shut = (doc.shut || []).filter(s => s !== id && SEC(s));
+  if (on) doc.shut.push(id);
+  else if (fullSize.has(sec)) { Object.assign(sec, fullSize.get(sec)); fullSize.delete(sec); }
+  if (!doc.shut.length) delete doc.shut;
+  if (on && focusId && N(focusId) && inShut(N(focusId))) clearFocus();
+  const el = secEls[id];
+  if (el) { el.classList.add('turning'); clearTimeout(el.turn); el.turn = setTimeout(() => el.classList.remove('turning'), 220); }
+  render(); relayout(); scheduleSave();
+}
+// something is about to show this note: expand the collapsed sections it is in
+function openAround(id) {
+  for (let g = 0; g < 20 && inShut(N(id)); g++) { let s = SEC(effSec(N(id))); while (s && !isShut(s.id)) s = SEC(s.parent); if (!s) return; toggleSection(s.id); }
+}
+// dropped into a collapsed section: under what it already holds, so nothing lies on top of anything when it expands
+function tuckInto(sid, ids) {
+  const sec = SEC(sid); if (!sec || !isShut(sid) || !ids.length) return;
+  const m = Math.max(1, 1 / view().k), mine = new Set(ids), full = fullSize.get(sec), q = sec.pad || { b: 0, l: 0 };
+  const holds = all().some(n => { const e = effSec(n); return !mine.has(n.id) && e && (e === sid || secInside(e, sid)); });
+  const y = holds && full ? sec.y + full.h - SEC_PAD * m - q.b + 24 * m : sec.y + SEC_TOP * m, x = sec.x + SEC_PAD * m + q.l;
+  const dx = x - Math.min(...ids.map(i => N(i).x)), dy = y - Math.min(...ids.map(i => N(i).y));
+  for (const i of ids) { N(i).x += dx; N(i).y += dy; delete N(i).push; }
+}
+// the collapsed frame fits its title
+function sizeShut() {
+  if (!doc.shut) return;
+  const m = Math.max(1, 1 / view().k); let changed = false;
+  for (const id of doc.shut) {
+    const el = secEls[id]; if (!el || !SEC(id) || !el.classList.contains('shut') || el.classList.contains('away')) continue;
+    const t = el.firstChild, w = (t.offsetLeft + t.offsetWidth + 2 * el.clientLeft) / m + 9, h = (2 * t.offsetTop + t.offsetHeight + 2 * el.clientTop) / m, z = shutSize[id];
+    if (z && Math.abs(z.w - w) < 1 && Math.abs(z.h - h) < 1) continue;
+    shutSize[id] = { w, h }; changed = true;
+  }
+  if (changed) fitSections();
+}
+sectionsLayer.addEventListener('pointerdown', e => { if (e.target.closest('.sec-fold')) e.stopPropagation(); });
+sectionsLayer.addEventListener('dblclick', e => { if (e.target.closest('.sec-fold')) e.stopPropagation(); });
+sectionsLayer.addEventListener('click', e => { const b = e.target.closest('.sec-fold'); if (b) { e.stopPropagation(); toggleSection(b.parentNode.dataset.sid); } });
+sectionsLayer.addEventListener('input', () => { if (editingSection && isShut(editingSection)) sizeShut(); });
+
 function renderSections() {
   const live = new Set();
   // big sections first, so smaller ones nested inside stay on top and clickable
@@ -2170,11 +2409,13 @@ function renderSections() {
       el = document.createElement('div');
       el.className = 'section';
       el.dataset.sid = sec.id;
-      el.innerHTML = '<div class="sec-label" data-ph="Section"></div>' +
+      el.innerHTML = '<div class="sec-label" data-ph="Section"></div><button class="sec-fold" tabindex="-1"><svg viewBox="0 0 16 16"><path d="M4.5 6.500l3.500 3.500 3.500-3.500"/></svg></button>' +
         ['nw', 'ne', 'sw', 'se'].map(c => `<div class="sec-h ${c}" data-corner="${c}"></div>`).join('');
       secEls[sec.id] = el;
     }
     placeSection(sec);
+    el.classList.toggle('shut', isShut(sec.id)); el.classList.toggle('away', secAway(sec));
+    el.children[1].setAttribute('aria-label', isShut(sec.id) ? 'Expand section' : 'Collapse section');
     el.classList.toggle('selected', sec.id === selectedSection);
     const c = colorOf(sec);
     if (c) el.style.setProperty('--c', c); else el.style.removeProperty('--c');
@@ -2188,6 +2429,7 @@ function renderSections() {
   const order = list.map(s => secEls[s.id]), now = [...sectionsLayer.children].filter(c => c !== draftEl);
   if (order.length !== now.length || order.some((el, i) => el !== now[i])) for (const el of order) sectionsLayer.appendChild(el);
   if (draftEl) sectionsLayer.appendChild(draftEl);
+  sizeShut();
   updateSectionToolbar();
 }
 function placeSection(sec) {
@@ -2331,21 +2573,32 @@ const secInside = (id, anc) => { let p = SEC(id), g = 0; while (p && p.parent &&
 function sectionAt(x, y, except) {
   let best = null;
   for (const sec of allSections()) {
-    if (sec.id === except) continue;
+    if (sec.id === except || secAway(sec)) continue;
     if (x >= sec.x && x <= sec.x + sec.w && y >= sec.y && y <= sec.y + sec.h && (!best || sec.w * sec.h < best.w * best.h)) best = sec;
   }
   return best ? best.id : null;
+}
+// the section a dragged note is dropped into. A small section can't hold the note's middle, so what counts first is where
+// the pointer lets go, then the note's middle, then a section the note covers (but not the one it is being pulled out of)
+function dropSection(n, pt, was) {
+  const c = noteCentre(n), at = pt && sectionAt(pt.x, pt.y), mid = sectionAt(c.x, c.y);
+  if (at) return mid && secInside(mid, at) ? mid : at;
+  if (mid) return mid;
+  const z = size(n.id);
+  const under = allSections().filter(s => { if (secAway(s)) return false; const x = s.x + s.w / 2, y = s.y + s.h / 2; return s.id !== was && !(was && secInside(was, s.id)) && x >= n.x && x <= n.x + z.w && y >= n.y && y <= n.y + z.h; });
+  return under.length ? under.reduce((a, b) => (b.w * b.h < a.w * a.h ? b : a)).id : null;
 }
 const noteCentre = n => { const z = size(n.id); return { x: n.x + z.w / 2, y: n.y + z.h / 2 }; };
 // claim the notes (and smaller sections) lying in sec's current rectangle
 function claimArea(sec) {
   const r = sec, inR = (x, y) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
   for (const o of allSections()) {
-    if (o.id === sec.id || secInside(sec.id, o.id)) continue;
+    if (o.id === sec.id || secInside(sec.id, o.id) || secAway(o)) continue;
     if (inR(o.x, o.y) && inR(o.x + o.w, o.y + o.h) && o.w * o.h < r.w * r.h) { if (!o.parent || !SEC(o.parent) || o.parent === sec.parent) o.parent = sec.id; }
     else if (o.parent === sec.id) o.parent = sec.parent || null;
   }
   for (const n of all()) {
+    if (inShut(n)) continue; // goes with its collapsed section
     const c = noteCentre(n);
     const e = effSec(n), mine = e === sec.id || (e && secInside(e, sec.id));
     if (inR(c.x, c.y)) { if (!mine) n.section = sec.id; }
@@ -2353,7 +2606,7 @@ function claimArea(sec) {
   }
 }
 // a hidden note is folded into its nearest visible ancestor: the frame wraps that instead
-function shownAs(n) { let m = n, g = 0; while (m && isHidden(m) && m.parentId && g++ < 60) m = N(m.parentId); return m && !isHidden(m) ? m : null; }
+function shownAs(n) { let m = n, g = 0; while (m && foldedAway(m) && m.parentId && g++ < 60) m = N(m.parentId); return m && !foldedAway(m) ? m : null; }
 const SEC_PAD = 22, SEC_TOP = 44;
 let fitting = false;
 function fitSections() {
@@ -2376,6 +2629,8 @@ function fitSections() {
       (boxes[es] = boxes[es] || []).push({ x0: v.x, y0: v.y, x1: v.x + z.w + fold, y1: v.y + z.h });
     }
     for (const sec of list.sort((a, b) => secDepth(b) - secDepth(a))) { // innermost first
+      const shut = isShut(sec.id), z = shut && (shutSize[sec.id] || SHUT_SIZE);
+      if (shut && !fullSize.has(sec)) fullSize.set(sec, { w: sec.w, h: sec.h });
       if (moving && !moving.has(sec.id)) continue;
       if (frozen && (dragState.type === 'move' || dragState.sid === sec.id)) { if (sec.parent && SEC(sec.parent)) (boxes[sec.parent] = boxes[sec.parent] || []).push({ x0: sec.x, y0: sec.y, x1: sec.x + sec.w, y1: sec.y + sec.h }); continue; }
       const b = boxes[sec.id];
@@ -2389,11 +2644,12 @@ function fitSections() {
           if (q.l || q.t || q.r || q.b) sec.pad = q; else delete sec.pad;
         }
         if (sec.pad) { const q = sec.pad; nx -= q.l; ny -= q.t; nw += q.l + q.r; nh += q.t + q.b; }
+        if (shut) { fullSize.set(sec, { w: nw, h: nh }); nw = z.w * m; nh = z.h * m; }
         if (Math.abs(nx - sec.x) + Math.abs(ny - sec.y) + Math.abs(nw - sec.w) + Math.abs(nh - sec.h) > 0.5) {
           Object.assign(sec, { x: nx, y: ny, w: nw, h: nh });
           placeSection(sec);
         }
-      }
+      } else if (shut && Math.abs(z.w * m - sec.w) + Math.abs(z.h * m - sec.h) > 0.5) { sec.w = z.w * m; sec.h = z.h * m; placeSection(sec); }
       if (sec.parent && SEC(sec.parent) && !(moving && sec.id === dragState.sid)) (boxes[sec.parent] = boxes[sec.parent] || []).push({ x0: sec.x, y0: sec.y, x1: sec.x + sec.w, y1: sec.y + sec.h });
     }
   } finally { fitting = false; }
@@ -2626,6 +2882,7 @@ viewport.addEventListener('pointermove', e => {
   }
 });
 
+const markDropped = ids => { const group = {}; for (const id of ids) if (N(id) && !isChild(N(id))) placedByHand.set(id, group); }; // dragged together, they stay together
 function endDrag(e) {
   const d = dragState; if (!d) return;
   dragState = null;
@@ -2664,12 +2921,12 @@ function endDrag(e) {
         const me = SEC(d.sid), pw = toWorld(e.clientX, e.clientY), cx = pw.x, cy = pw.y; // where the pointer lets go
         let best = null;
         for (const o of allSections()) {
-          if (d.secs.includes(o.id) || o.w * o.h <= me.w * me.h) continue;
+          if (d.secs.includes(o.id) || secAway(o) || o.w * o.h <= me.w * me.h) continue;
           if (cx >= o.x && cx <= o.x + o.w && cy >= o.y && cy <= o.y + o.h && (!best || o.w * o.h < best.w * best.h)) best = o;
         }
         me.parent = best ? best.id : null;
       }
-      if (d.type === 'section-move' && d.notes.length) { render(); relayout(); }
+      if (d.type === 'section-move' && d.notes.length) { markDropped(d.notes); render(); relayout(); }
       else { renderSections(); drawEdges(); }
       scheduleSave();
     }
@@ -2681,13 +2938,18 @@ function endDrag(e) {
     if (els[d.id]) els[d.id].classList.remove('dragging');
     if (!d.moved) { setMulti([]); d.group = false; }
     else {
-      const set = new Set(d.moving);
+      const set = new Set(d.moving), pt = toWorld(e.clientX, e.clientY);
+      const at = sectionAt(pt.x, pt.y), into = at && at !== effSec(N(d.id)) ? at : null; // carried into a section: they all go in
       for (const m of multi) {
         const n = N(m); if (!n || !d.start[m]) continue;
         const dx = n.x - d.start[m].x, dy = n.y - d.start[m].y;
         if (n.parentId && N(n.parentId)) { if (!set.has(n.parentId) && !autoOn()) { addNudge(n, dx, dy); lastNudgeY[n.id] = nudgeOf(n).y; } }
-        else { const t = (c => sectionAt(c.x, c.y))(noteCentre(n)); if (t) n.section = t; else delete n.section; for (const c of descendants(n.id)) if (set.has(c) && N(c)) delete N(c).section; }
+        else { const t = into || dropSection(n, n.id === d.id ? pt : null, effSec(n)); if (t) n.section = t; else delete n.section; for (const c of descendants(n.id)) if (set.has(c) && N(c)) delete N(c).section; }
       }
+      const tucked = {};
+      for (const m of d.moving) { const s = N(m) && !isChild(N(m)) && effSec(N(m)); if (s && isShut(s)) (tucked[s] = tucked[s] || []).push(m); }
+      for (const s in tucked) tuckInto(s, tucked[s]);
+      markDropped(d.moving);
       if (autoOn()) alignWho = new Set(d.moving);
       render(); relayout(); scheduleSave(); updateToolbar();
       return;
@@ -2697,22 +2959,26 @@ function endDrag(e) {
     if (els[d.id]) els[d.id].classList.remove('dragging');
     if (d.moved) {
       const dropped = N(d.id);
+      let hold = false;
       if (dropped) {
-        const target = d.drop && N(d.drop) ? effSec(N(d.drop)) : (c => sectionAt(c.x, c.y))(noteCentre(dropped));
+        const was = effSec(dropped);
+        const target = d.drop && N(d.drop) ? effSec(N(d.drop)) : dropSection(dropped, toWorld(e.clientX, e.clientY), was);
         const parentSec = dropped.parentId && N(dropped.parentId) ? effSec(N(dropped.parentId)) : null;
         if ((target || null) === parentSec && !(d.drop && !dropped.parentId)) delete dropped.section; // same as its parent: just follow it
         else dropped.section = target || false;
+        hold = !d.drop && isChild(dropped) && target && target !== parentSec && (target !== was || !!(dropped.nudge && dropped.nudge.any))
+          && !all().some(o => o !== dropped && o.parentId === dropped.parentId && effSec(o) === target);
         const went = new Set(d.moving); // the notes under it that moved with it go in or out of the section with it
         for (const c of descendants(dropped.id)) if (went.has(c) && N(c)) delete N(c).section;
       }
       const mn = N(d.id);
-      if (!autoOn() && !d.drop && mn && mn.parentId && N(mn.parentId) && d.start[d.id]) {
+      if (!hold && !autoOn() && !d.drop && mn && mn.parentId && N(mn.parentId) && d.start[d.id]) {
         const dx = mn.x - d.start[d.id].x, dy = mn.y - d.start[d.id].y;
         addNudge(mn, dx, dy); lastNudgeY[mn.id] = nudgeOf(mn).y; // keep its place among siblings
         if (d.moving.length === 1) for (const c of childrenOf(mn.id)) addNudge(c, -dx, -dy); // Alt: the branch stays put
       }
       if (autoOn() && mn && mn.nudge) { // moved while auto-arrange is on: this note goes back to its arranged place at this zoom level
-        const L = zoomLevel(); delete mn.nudge[L]; if (!Object.keys(mn.nudge).length) delete mn.nudge;
+        const L = zoomLevel(); delete mn.nudge[L]; delete mn.nudge.any; if (!Object.keys(mn.nudge).length) delete mn.nudge;
       }
       if (d.drop && reparent(d.id, d.drop)) {
         if (mn) delete mn.nudge;
@@ -2722,6 +2988,9 @@ function endDrag(e) {
         if (n.x < p.x + ps.w) for (const m of d.moving) { N(m).x += ox; N(m).y += oy; }
         toast('Attached under “' + (p.text || 'note').split('\n')[0].slice(0, 30) + '”', 'Undo', undo);
       }
+      if (mn && !d.drop && (hold || !isChild(mn))) tuckInto(effSec(mn), d.moving.filter(m => N(m)));
+      markDropped(d.moving);
+      if (hold) holdPlace(mn);
       if (autoOn()) alignWho = new Set(d.moving);
       render(); relayout(); scheduleSave();
     } else if (e && e.type === 'pointerup' && !e.altKey && N(d.id) && els[d.id]) {
@@ -2877,19 +3146,19 @@ nodesLayer.addEventListener('focusout', e => {
 
 function navigate(dir) {
   const n = selectedId && N(selectedId);
-  if (!n) { const r = roots()[0]; if (r) { select(r.id); ensureVisible(r.id); } return; }
+  if (!n) { const r = roots().find(o => !inShut(o)); if (r) { select(r.id); ensureVisible(r.id); } return; }
   let next = null;
   if (dir === 'left') next = n.parentId;
   else if (dir === 'right') {
     if (childrenOf(n.id).length && kidsHidden(n)) zoomToBranch(n.id);
-    const kids = childrenOf(n.id); if (kids.length) next = kids[Math.floor((kids.length - 1) / 2)].id;
+    const kids = childrenOf(n.id).filter(o => !inShut(o)); if (kids.length) next = kids[Math.floor((kids.length - 1) / 2)].id;
   } else {
-    const sibs = n.parentId ? childrenOf(n.parentId) : roots().sort((a, b) => a.y - b.y);
+    const sibs = (n.parentId ? childrenOf(n.parentId) : roots().sort((a, b) => a.y - b.y)).filter(o => !inShut(o));
     const i = sibs.findIndex(s => s.id === n.id);
     const j = dir === 'up' ? i - 1 : i + 1;
     if (sibs[j]) next = sibs[j].id;
   }
-  if (next && N(next)) {
+  if (next && N(next) && !inShut(N(next))) {
     select(next);
     if (isHidden(N(next))) zoomToBranch(N(next).parentId); else ensureVisible(next);
   }
