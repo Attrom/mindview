@@ -129,6 +129,8 @@ open a pull request and stop there.
 - After replacing `app.asar`, Mindview must be restarted. A running copy keeps half of the old one.
 - Free notes are stored with their position at 100% zoom; in memory they hold the position at the current zoom. Use the
   existing helpers (`canonNodes`, `fromCanon`) when touching save, load or undo.
+- A note under another note has no position of its own unless it carries `spot` (from its parent's corner, at 100%). `arrange_notes`
+  in `src/mcp-server.js` writes guessed positions plus `doc.toPlace`; the window replaces them by real sizes (`settlePlaces`).
 - A project file may carry data from mods you do not know (`n.mod`, `doc.modData`). Always keep it.
 - To test the update check without touching a real install, set `MINDVIEW_UPDATE_URL` (a folder address serving
   `version.json` and `app.asar`) and `MINDVIEW_UPDATE_TARGET` (the file to replace) before `npm start`.

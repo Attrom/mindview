@@ -499,6 +499,32 @@ kbd {
 .node.notext .body-mark { opacity: 0; pointer-events: none; }
 .node.has-body > .text { padding-right: 1.3em; }
 
+/* ---------- a width given to the note, tables ---------- */
+.node.sized, .node.has-table { max-width: none; }
+.node.sized > .imgs, .node.sized > .imgs.multi { grid-template-columns: 1fr; }
+.node.sized > .imgs .thumb img, .node.sized > .imgs.multi .thumb img { height: auto; max-height: none; }
+.node.has-table > .text, .node.has-table > .imgs, .node.has-table > .pin-body { width: 0; min-width: 100%; } /* the table sets the width */
+.node.no-title:not(.editing) > .text { display: none; }
+.node > .tbl { position: relative; margin-top: .5em; font-weight: 400; font-size: .86em; }
+.node.no-title:not(.editing) > .tbl { margin-top: .1em; }
+.node.no-title.has-body:not(.editing) > .tbl { margin-top: 1.1em; }
+.tbl table { border-collapse: separate; border-spacing: 0; width: 100%; border: max(1px, .07em) solid var(--line); border-radius: .45em; }
+.tbl td, .tbl th {
+  padding: .32em .6em; min-width: 3.4em; max-width: 18em; height: 2em; text-align: left; vertical-align: top;
+  white-space: pre-wrap; overflow-wrap: break-word; outline: none; border: 0 solid var(--line);
+}
+.tbl tr + tr > * { border-top-width: max(1px, .07em); }
+.tbl tr > * + * { border-left-width: max(1px, .07em); }
+.tbl th { font-weight: 600; background: color-mix(in srgb, var(--text) 7%, transparent); }
+.tbl [contenteditable="plaintext-only"] { cursor: text; user-select: text; box-shadow: inset 0 0 0 max(1.5px, .11em) var(--accent); }
+.t-add { position: absolute; display: none; border-radius: .3em; color: var(--text-dim); background: color-mix(in srgb, var(--text) 9%, transparent); padding: 0; cursor: pointer; place-items: center; }
+.t-add::before { content: "+"; font-size: .8em; line-height: 0; }
+.t-add:hover { color: var(--text); background: color-mix(in srgb, var(--text) 18%, transparent); }
+.t-add[data-t="row"] { left: 0; right: 0; top: calc(100% + .12em); height: .68em; }
+.t-add[data-t="col"] { top: 0; bottom: 0; left: calc(100% + .12em); width: .72em; }
+.node.selected:not(.dragging) > .tbl > .t-add { display: grid; }
+.node.notext > .tbl { opacity: 0; pointer-events: none; }
+
 /* ---------- images ---------- */
 .node.has-imgs { width: 14em; }
 .node > .imgs { display: grid; gap: 4px; margin-top: .5em; }

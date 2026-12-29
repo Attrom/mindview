@@ -437,7 +437,7 @@ function startMcpBridge() {
   let chain = Promise.resolve();
   const srv = http.createServer((req, res) => {
     if (req.method !== 'POST' || req.headers['x-mindview'] !== token) { res.statusCode = 403; return res.end(); }
-    let body = ''; req.setEncoding('utf8'); req.on('data', c => { body += c; if (body.length > 4e6) req.destroy(); });
+    let body = ''; req.setEncoding('utf8'); req.on('data', c => { body += c; if (body.length > 64e6) req.destroy(); });
     req.on('end', () => {
       chain = chain.then(async () => {
         let out;

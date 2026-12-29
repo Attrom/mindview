@@ -271,6 +271,8 @@ function normalizeDoc() {
   for (const n of all()) {
     n.size = SIZES.includes(n.size) ? n.size : 'md';
     n.text = n.text || '';
+    if (n.table) { const t = n.table, rows = Array.isArray(t.rows) ? t.rows.filter(Array.isArray) : [], w = Math.max(0, ...rows.map(r => r.length)); if (w) n.table = { ...t, rows: rows.map(r => Array.from({ length: w }, (_, i) => (r[i] == null ? '' : String(r[i])))) }; else delete n.table; }
+    if (n.width && !(n.width > 0)) delete n.width;
     if (n.pin) n.pin = true; else delete n.pin; // older files kept a place and a size here
     if ('collapsed' in n) { if (n.collapsed) wasFolded.push(n.id); delete n.collapsed; migrated = true; } // folding is now driven by zoom
   }
@@ -617,6 +619,8 @@ function renderNode(n, el) {
     fold.title = `${count} more note${count > 1 ? 's' : ''}. Zoom in, or click to zoom into this branch`;
   } else if (fold) fold.remove();
   paintThumbs(el, n.images, 'note');
+  paintTable(el, n);
+  el.classList.toggle('sized', !!n.width);
   el.classList.toggle('pinned', !!n.pin);
   let pb = el.querySelector(':scope > .pin-body');
   const pinText = n.pin && n.body && n.body.trim() ? n.body : '', pinImgs = (n.pin && n.bodyImages) || [];
@@ -626,11 +630,12 @@ function renderNode(n, el) {
     const key = pinImgs.join('|');
     if (pb.firstChild.dataset.k !== key) {
       pb.firstChild.dataset.k = key; pb.firstChild.textContent = '';
-      for (const name of pinImgs) { const img = document.createElement('img'); img.draggable = false; img.alt = ''; img.onload = img.onerror = () => { cancelAnimationFrame(thumbRelayout); thumbRelayout = requestAnimationFrame(() => { measure(); relayout(); positionToolbar(); }); }; img.src = imgSrc(name); pb.firstChild.appendChild(img); }
+      for (const name of pinImgs) { const img = document.createElement('img'); img.draggable = false; img.alt = ''; img.onload = img.onerror = () => { pictured.add(n.id); cancelAnimationFrame(thumbRelayout); thumbRelayout = requestAnimationFrame(() => { measure(); relayout(); positionToolbar(); }); }; img.src = imgSrc(name); pb.firstChild.appendChild(img); }
     }
   } else if (pb) pb.remove();
   el.classList.toggle('has-url', !!n.url);
   el.classList.toggle('has-imgs', !!(n.images && n.images.length));
+  el.classList.toggle('has-table', hasTable(n)); el.classList.toggle('no-title', hasTable(n) && !n.text);
   el.classList.toggle('img-only', imgOnly(n));
   let bm = el.querySelector('.body-mark');
   const hasBody = !!(n.body && n.body.trim()), hasBodyImgs = !hasBody && !!(n.bodyImages && n.bodyImages.length); // a description that is only pictures gets a picture mark
@@ -723,12 +728,18 @@ function cull() {
   }
   if (swept) sweepGone();
 }
+// a free note or root that changes scale, or gets its pictures, moves so that its corner at 100% (freeOff) stays the same
+const regrown = (id, sc) => { const p = pictured.delete(id); return measuredScale[id] !== undefined && (p || measuredScale[id] !== sc) && id !== (dragState && dragState.id); };
+const growth = (id, old, z, sc) => { const was = measuredScale[id]; return { x: (z.w - z.w / sc - old.w + old.w / was) / 2, y: (z.h - z.h / sc - old.h + old.h / was) / 2 }; };
 const sizedAt = {}; // id -> what its cached size was measured for
 const sizeKey = (n, inTree) => (scaleNow[n.id] || 1).toFixed(4) + '|' + (inTree ? 't' + depthOf(n) + rootOf(n).size : 'f' + n.size);
 const sizedText = {}; // id -> the content its cached size was measured with
-const textKey = n => n.text + '\u0001' + ((n.images && n.images.length) || 0) + (n.body ? 'b' : '') + (n.bodyImages && n.bodyImages.length ? 'i' : '') + (n.pin ? '\u0001' + (n.body || '') + '\u0001' + ((n.bodyImages && n.bodyImages.length) || 0) : '');
+const textKey = n => n.text + '\u0001' + ((n.images && n.images.length) || 0) + (n.body ? 'b' : '') + (n.bodyImages && n.bodyImages.length ? 'i' : '') + (n.pin ? '\u0001' + (n.body || '') + '\u0001' + ((n.bodyImages && n.bodyImages.length) || 0) : '') + (n.width ? '\u0002' + n.width : '') + (hasTable(n) ? '\u0003' + tableKey(n) : '');
 // a tree note's width comes from its level; pinned with its description open it is wider
 const PIN_EM = 17;
+const fontAt100 = (n, inTree) => (inTree ? TREE_PX(depthOf(n), rootOf(n).size) : BASE_PX[n.size]);
+// a width given to the note, or the room its table takes, comes before the width of its level
+const noteWidth = (n, inTree) => (n.width ? (n.width / fontAt100(n, inTree)).toFixed(3) + 'em' : hasTable(n) ? 'max-content' : inTree ? treeWidth(n) : '');
 const treeWidth = n => (n.pin && ((n.body && n.body.trim()) || (n.bodyImages && n.bodyImages.length)) ? PIN_EM : TREE_EM(depthOf(n))) + 'em';
 // make sure these notes have an up-to-date size, whether or not they are on the page right now
 function sizeUp(ids) {
@@ -751,10 +762,10 @@ function sizeUp(ids) {
   }
   if (!need.length) return;
   const back = [];
-  for (const [id, n, el, inTree] of need) { if (goneNow.has(id)) back.push(id); ungone(id); el.style.width = inTree ? treeWidth(n) : ''; }
+  for (const [id, n, el, inTree] of need) { if (goneNow.has(id)) back.push(id); ungone(id); el.style.width = noteWidth(n, inTree); }
   for (const [id, n, el, inTree, key] of need) {
     const z = { w: el.offsetWidth, h: el.offsetHeight }, old = sizeCache[id], sc = scaleNow[id] || 1;
-    if (old && !isChild(n) && measuredScale[id] !== undefined && measuredScale[id] !== sc && id !== (dragState && dragState.id)) { n.x -= (z.w - old.w) / 2; n.y -= (z.h - old.h) / 2; el.style.left = n.x + 'px'; el.style.top = n.y + 'px'; }
+    if (old && !isChild(n) && regrown(id, sc)) { const g = growth(id, old, z, sc); n.x -= g.x; n.y -= g.y; el.style.left = n.x + 'px'; el.style.top = n.y + 'px'; }
     sizeCache[id] = z; measuredScale[id] = sc; sizedAt[id] = key; sizedText[id] = textKey(n);
   }
   for (const id of back) gone(id); // straight back off the page
@@ -768,14 +779,14 @@ function measure() {
     if (goneNow.has(id) || unrolling.has(id)) continue; // off the page: sizeUp answers for it
     if (n && !pinnedNote(id) && (pOf(n) <= 0 || inShut(n)) && els[id].classList.contains('zhide')) continue; // folded away, fading
     todo.push(id);
-    els[id].style.width = n && tree.has(id) ? treeWidth(n) : '';
+    els[id].style.width = n ? noteWidth(n, tree.has(id)) : '';
   }
   for (const id of todo) {
     const el = els[id], z = { w: el.offsetWidth, h: el.offsetHeight }, old = sizeCache[id], n = N(id), sc = scaleNow[id] || 1;
     if (n) { sizedAt[id] = sizeKey(n, tree.has(id)); sizedText[id] = textKey(n); }
     // a free note that grew or shrank with the zoom does so around its centre, so notes lined up at one zoom stay lined up at every zoom
-    if (n && old && !isChild(n) && measuredScale[id] !== undefined && measuredScale[id] !== sc && id !== (dragState && dragState.id)) {
-      n.x -= (z.w - old.w) / 2; n.y -= (z.h - old.h) / 2; el.style.left = n.x + 'px'; el.style.top = n.y + 'px';
+    if (n && old && !isChild(n) && regrown(id, sc)) {
+      const g = growth(id, old, z, sc); n.x -= g.x; n.y -= g.y; el.style.left = n.x + 'px'; el.style.top = n.y + 'px';
     }
     measuredScale[id] = sc; sizeCache[id] = z;
   }
@@ -950,6 +961,12 @@ const badgeRoom = n => (hasKids(n.id) && kidsHidden(n) ? 52 * (scaleNow[n.id] ||
 
 function edgePath(p, c) {
   const ps = size(p.id), cs = size(c.id);
+  if (c.spot && (c.y > p.y + ps.h + 8 || c.y + cs.h < p.y - 8)) { // placed by hand above or below its parent: the line leaves from the middle
+    const down = c.y > p.y, x1 = p.x + ps.w / 2, y1 = down ? p.y + ps.h : p.y, x2 = c.x + cs.w / 2, y2 = down ? c.y : c.y + cs.h;
+    // out, along and in, with round corners: a row of notes shares one line that runs beside the parent
+    const dir = down ? 1 : -1, side = x2 > x1 ? 1 : -1, my = y1 + dir * Math.min(30 * (scaleNow[c.id] || 1), Math.abs(y2 - y1) / 2), q = Math.min(12, Math.abs(x2 - x1) / 2, Math.abs(my - y1));
+    return `M${x1},${y1} V${my - dir * q} Q${x1},${my} ${x1 + side * q},${my} H${x2 - side * q} Q${x2},${my} ${x2},${my + dir * q} V${y2}`;
+  }
   const pcx = p.x + ps.w / 2, ccx = c.x + cs.w / 2;
   let x1, x2;
   const y1 = p.y + ps.h / 2, y2 = c.y + cs.h / 2;
@@ -1149,6 +1166,7 @@ jumpMenu.addEventListener('click', e => {
   const from = jumpMenu.dataset.from;
   jumpMenu.hidden = true;
   if (b.dataset.moditem) { const it = modMenuItems().find(x => x.key === b.dataset.moditem); if (it && N(from)) { try { it.run(N(from)); } catch (err) { console.error('mod menu', err); } } return; }
+  if (b.dataset.table) { tableAct(from, b.dataset.table, +b.dataset.r, +b.dataset.c); return; }
   if (b.dataset.unlinkurl) { const n = N(from); if (n && n.url) { checkpoint(); delete n.url; if (n.preLink && !n.linkPlain && (!n.color || n.color === 'none')) n.color = n.preLink; delete n.preLink; delete n.linkPlain; render(); scheduleSave(); toast('Link removed'); } return; }
   if (b.dataset.copylink) { copyText(noteLink(from)); toast('Link copied: paste it onto a note to make that note a shortcut here'); return; }
   if (b.dataset.jump) focusNote(b.dataset.jump, from);
@@ -1409,12 +1427,142 @@ bodyText.addEventListener('blur', () => { bodyDirty = false; });
 bodyPanel.addEventListener('pointerdown', e => e.stopPropagation());
 for (const t of ['dblclick', 'contextmenu']) bodyPanel.addEventListener(t, e => e.stopPropagation());
 
+/* ---- tables: n.table = { head, rows: [[text]] }, drawn in the note. A click in a selected note's table writes in that cell ---- */
+const hasTable = n => !!(n.table && n.table.rows && n.table.rows.length);
+const tableKey = n => JSON.stringify([n.table.head, n.table.rows]);
+let cellAt = null; // { id, r, c, fresh } while a cell is being written in (fresh: no undo step taken yet)
+function paintTable(el, n) {
+  let box = el.querySelector(':scope > .tbl');
+  if (!hasTable(n)) { if (box) box.remove(); return; }
+  if (!box) {
+    box = document.createElement('div'); box.className = 'tbl';
+    box.innerHTML = '<table><tbody></tbody></table><button class="t-add" data-t="row" aria-label="Add row"></button><button class="t-add" data-t="col" aria-label="Add column"></button>';
+    el.insertBefore(box, el.querySelector(':scope > .pin-body') || el.querySelector(':scope > .handle'));
+  }
+  const key = tableKey(n); if (box.dataset.k === key) return;
+  box.dataset.k = key;
+  const body = document.createElement('tbody');
+  n.table.rows.forEach((row, r) => {
+    const tr = body.insertRow();
+    for (const text of row) { const cell = document.createElement(n.table.head && !r ? 'th' : 'td'); cell.textContent = text; tr.appendChild(cell); }
+  });
+  box.firstChild.replaceChildren(body);
+}
+const cellEl = (id, r, c) => { const t = els[id] && els[id].querySelector(':scope > .tbl > table'); return t && t.rows[r] && t.rows[r].cells[c]; };
+function editCell(id, r, c, pt) {
+  if (!N(id) || !hasTable(N(id))) return;
+  if (editingId) commitEdit();
+  if (cellAt) document.activeElement.blur();
+  if (selectedId !== id) select(id);
+  ungone(id);
+  const cell = cellEl(id, r, c); if (!cell) return;
+  cell.contentEditable = 'plaintext-only'; cell.spellcheck = false;
+  cellAt = { id, r, c, fresh: true };
+  cell.focus({ preventScroll: true });
+  const sel = getSelection(); let range = pt && document.caretRangeFromPoint(pt.x, pt.y);
+  if (!range || !cell.contains(range.startContainer)) { range = document.createRange(); range.selectNodeContents(cell); if (pt) range.collapse(false); }
+  sel.removeAllRanges(); sel.addRange(range);
+}
+function editCellAt(id, x, y) {
+  const under = document.elementFromPoint(x, y), cell = under && under.closest('.tbl td, .tbl th');
+  if (!cell || cell.closest('.node').dataset.id !== id) return false;
+  if (cell !== document.activeElement) editCell(id, cell.parentNode.rowIndex, cell.cellIndex, { x, y });
+  return true;
+}
+function setTable(id, change) { // one undo step
+  const n = N(id); if (!n) return;
+  checkpoint();
+  const t = hasTable(n) ? { ...n.table, rows: n.table.rows.map(r => [...r]) } : { head: true, rows: [] };
+  change(t);
+  if (t.rows.length && t.rows[0].length) n.table = t; else delete n.table;
+  render(); relayout(); scheduleSave();
+}
+function growTable(id, what) {
+  if (cellAt) document.activeElement.blur();
+  const row = what === 'row';
+  setTable(id, t => { if (row) t.rows.push(t.rows[0].map(() => '')); else for (const r of t.rows) r.push(''); });
+  const t = N(id).table; editCell(id, row ? t.rows.length - 1 : 0, row ? 0 : t.rows[0].length - 1);
+}
+function tableMenu(n, cell) {
+  const item = (act, label, r = 0, c = 0) => `<button class="pm-item" data-table="${act}" data-r="${r}" data-c="${c}"><span class="pm-name">${label}</span></button>`;
+  if (!hasTable(n)) return item('add', 'Add table');
+  let h = '';
+  if (cell) {
+    const r = cell.parentNode.rowIndex, c = cell.cellIndex, put = (a, l) => { h += item(a, l, r, c); };
+    if (r || !n.table.head) put('row', 'Insert row above');
+    put('col', 'Insert column left'); put('delrow', 'Delete row'); put('delcol', 'Delete column');
+    if (!r) put('head', n.table.head ? 'Plain first row' : 'First row as header');
+  }
+  return h + item('drop', 'Remove table');
+}
+function tableAct(id, act, r, c) {
+  setTable(id, t => {
+    if (act === 'add') t.rows = [0, 1, 2].map(() => ['', '', '']);
+    else if (act === 'row') t.rows.splice(r, 0, t.rows[0].map(() => ''));
+    else if (act === 'col') for (const row of t.rows) row.splice(c, 0, '');
+    else if (act === 'delrow') t.rows.splice(r, 1);
+    else if (act === 'delcol') for (const row of t.rows) row.splice(c, 1);
+    else if (act === 'head') t.head = !t.head;
+    else if (act === 'drop') t.rows = [];
+  });
+  if (act === 'add') editCell(id, 0, 0); else if (act === 'row' || act === 'col') editCell(id, r, c);
+}
+// a block copied from a spreadsheet: cells between tabs, a cell with line breaks or quotes in it is quoted
+function readTsv(text) {
+  const rows = [[]]; let i = 0;
+  text = text.replace(/\r\n?/g, '\n').replace(/\n$/, '');
+  while (i <= text.length) {
+    let v = '', q = text[i] === '"' && /^"(?:[^"]|"")*"(?=\t|\n|$)/.exec(text.slice(i));
+    if (q) { v = q[0].slice(1, -1).replace(/""/g, '"'); i += q[0].length; } else { const e = text.slice(i).search(/[\t\n]/), end = e < 0 ? text.length : i + e; v = text.slice(i, end); i = end; }
+    rows[rows.length - 1].push(v);
+    if (text[i] === '\n') rows.push([]);
+    i++;
+  }
+  return rows;
+}
+const inCell = e => cellAt && e.target.closest && e.target.closest('.tbl td, .tbl th');
+nodesLayer.addEventListener('input', e => {
+  const cell = inCell(e), n = cell && N(cellAt.id); if (!n || !hasTable(n)) return;
+  if (cellAt.fresh) { checkpoint(); cellAt.fresh = false; }
+  n.table = { ...n.table, rows: n.table.rows.map((row, r) => (r === cellAt.r ? row.map((v, c) => (c === cellAt.c ? cell.textContent : v)) : row)) };
+  cell.closest('.tbl').dataset.k = tableKey(n); // the page already shows it
+  measure(); drawEdges(); positionBody(); relayout(); scheduleSave();
+});
+nodesLayer.addEventListener('focusout', e => {
+  const cell = inCell(e); if (!cell) return;
+  cell.contentEditable = 'false'; cellAt = null; getSelection().removeAllRanges();
+});
+nodesLayer.addEventListener('keydown', e => {
+  if (!inCell(e)) return;
+  e.stopPropagation();
+  const { id, r, c } = cellAt, rows = N(id).table.rows, w = rows[0].length;
+  if (e.key === 'Escape') { e.preventDefault(); e.target.blur(); }
+  else if (e.key === 'Tab') {
+    e.preventDefault();
+    const at = r * w + c + (e.shiftKey ? -1 : 1);
+    if (at >= rows.length * w) growTable(id, 'row'); else if (at >= 0) editCell(id, Math.floor(at / w), at % w);
+  } else if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (r + 1 < rows.length) editCell(id, r + 1, c); else e.target.blur(); }
+});
+nodesLayer.addEventListener('paste', e => {
+  const text = inCell(e) && e.clipboardData.getData('text/plain'); if (!text || !text.includes('\t')) return;
+  e.preventDefault(); e.stopPropagation();
+  const { id, r, c } = cellAt, block = readTsv(text);
+  e.target.blur();
+  setTable(id, t => {
+    const w = Math.max(t.rows[0].length, c + Math.max(...block.map(b => b.length)));
+    while (t.rows.length < r + block.length) t.rows.push([]);
+    for (const row of t.rows) while (row.length < w) row.push('');
+    block.forEach((b, y) => b.forEach((v, x) => { t.rows[r + y][c + x] = v; }));
+  });
+});
+
 /* ---- images: in the note itself (n.images, shown on the canvas) or in its body (n.bodyImages, shown in the panel).
    The desktop app keeps each picture as a file in <data>\images; in a plain browser they're stored inline ---- */
 const imgBase = host && host.imageBase ? host.imageBase() : '';
-const imgOnly = n => !n.text && !!(n.images && n.images.length); // a note that is just its picture (the title shows only while writing it)
+const imgOnly = n => !n.text && !hasTable(n) && !!(n.images && n.images.length); // a note that is just its picture (the title shows only while writing it)
 const imgSrc = name => (/^(data|blob|file|https?):/.test(name) ? name : imgBase + encodeURIComponent(name));
 let thumbRelayout = 0;
+const pictured = new Set(); // notes whose pictures just arrived: they grow, but keep their place at 100%
 function paintThumbs(box, list, where) {
   list = list || [];
   let wrap = where === 'note' ? box.querySelector(':scope > .imgs') : box;
@@ -1427,6 +1575,7 @@ function paintThumbs(box, list, where) {
   wrap.innerHTML = list.map((name, i) => `<div class="thumb" data-where="${where}" data-i="${i}"><img draggable="false" alt=""><button class="x" title="Remove image">×</button></div>`).join('');
   wrap.querySelectorAll('img').forEach((img, i) => {
     img.onload = img.onerror = () => { // notes change size as their pictures arrive
+      if (where === 'note') pictured.add(box.dataset.id);
       cancelAnimationFrame(thumbRelayout);
       thumbRelayout = requestAnimationFrame(() => { measure(); relayout(); positionToolbar(); });
     };
@@ -1725,7 +1874,7 @@ function insertNotes(pack, { keepParents = false, at = null } = {}) {
     touch();
     if (inSet.has(src.parentId)) n.parentId = map[src.parentId];
     else if (!(keepParents && src.parentId && N(src.parentId))) {
-      n.parentId = null; delete n.nudge;
+      n.parentId = null; delete n.nudge; delete n.spot;
       const sid = sectionAt(n.x + 60, n.y + 20); if (sid) n.section = sid; else delete n.section;
     }
     if (n.section && !SEC(n.section)) delete n.section;
@@ -1898,7 +2047,7 @@ function unfoldLayout(id) {
 function reparent(id, newParent) {
   const n = N(id);
   if (!n || id === newParent || (newParent && isAncestor(id, newParent))) return false;
-  n.parentId = newParent || null; touch();
+  n.parentId = newParent || null; delete n.spot; touch();
   if (newParent) { const sib = all().find(o => o.parentId === newParent && o.id !== id); if (sib) n.size = sib.size; }
   return true;
 }
@@ -1947,6 +2096,8 @@ function holdPlace(n) {
   const p = layoutTargets()[n.id];
   n.nudge.any = { x: Math.round(at.x - p.x), y: Math.round(at.y - p.y) };
 }
+// how much bigger a family is drawn than at 100%: the places given by hand (n.spot, from the parent's corner) spread as much, so notes clear of each other stay clear
+const spotScale = (pid, kids, full) => Math.max(...[N(pid), ...kids].map(n => (scaleNow[n.id] || 1) / (chipNow.has(n.id) ? CHIP : 1) / (full[n.id] || 1)));
 function layoutTargets(onlyId) {
   if (room && shellSteady() && bodyShell.parentNode === els[room.id]) { room.w = bodyShell.offsetWidth; room.h = bodyShell.offsetHeight; } // the frame as it is at this zoom
   const pos = {};
@@ -1995,7 +2146,9 @@ function layoutTargets(onlyId) {
   const off = id => { if (!anySec) return noOff; let x = 0, y = 0, sid = N(id) && secOf(N(id)), sec = sid && SEC(sid), g = 0; while (sec && g++ < 20) { x += sec.ox || 0; y += sec.oy || 0; sec = sec.parent && SEC(sec.parent); } return { x, y }; };
   const relOff = id => { const n = N(id), a = off(id); if (!n.parentId || !N(n.parentId)) return a; const b = off(n.parentId); return { x: a.x - b.x, y: a.y - b.y }; };
   // a subtree pulled away by its section no longer takes room among its siblings
-  const detached = id => { const r = relOff(id); return r.x !== 0 || r.y !== 0; };
+  const spotted = id => { const n = N(id); return !!n.spot && isChild(n); }; // has a place of its own beside its parent
+  let full100 = null; const spotF = id => spotScale(id, kidsMap[id] || NONE, full100 || (full100 = computeScales(1)));
+  const detached = id => { if (spotted(id)) return true; const r = relOff(id); return r.x !== 0 || r.y !== 0; };
   const stackKids = id => visKids(id).filter(k => !detached(k.id));
   // ext: room a branch needs below its own block (the open description of the selected note, passed up the tree)
   const ext = {}, roomH = id => (room && room.id === id && !noteDragging() ? room.h : 0), roomW = id => (room && room.id === id && !noteDragging() ? room.w : 0);
@@ -2019,7 +2172,7 @@ function layoutTargets(onlyId) {
     const cx = x + Math.max(s.w, roomW(id)) + gx(id) * (0.45 + 0.55 * p);
     // detached kids that moved together (same offset) stack as their own group, centred on the parent
     const groups = {};
-    for (const k of visKids(id)) if (detached(k.id)) { const r = relOff(k.id), key = r.x + ',' + r.y; (groups[key] = groups[key] || []).push(k); }
+    for (const k of visKids(id)) if (detached(k.id) && !spotted(k.id)) { const r = relOff(k.id), key = r.x + ',' + r.y; (groups[key] = groups[key] || []).push(k); }
     const stack = list => {
       const sum = (list.reduce((a, k) => a + sub[k.id], 0) + gapsSum(id, list)) * p;
       let cy = top + (sub[id] - sum) / 2;
@@ -2030,10 +2183,12 @@ function layoutTargets(onlyId) {
       });
     };
     for (const g of Object.values(groups)) stack(g);
+    const own = visKids(id).filter(k => spotted(k.id));
+    if (own.length) { const f = spotF(id); for (const k of own) place(k.id, pos[id].x + k.spot.x * f, pos[id].y + k.spot.y * f - (sub[k.id] - size(k.id).h) / 2); }
     const kids = stackKids(id);
     if (kids.length) stack(kids);
     // the kids that stay in the tree make way for any group a section pulled away, so nothing ends up over its frame
-    const fixed = Object.values(groups);
+    const fixed = [...Object.values(groups), ...own.map(k => [k])];
     if (!fixed.length || !kids.length) return;
     for (const g of fixed) pushAway(id, kids, g.map(k => subBox(k.id)).reduce(unionBox));
   };
@@ -2155,9 +2310,15 @@ function layoutTargets(onlyId) {
       let b0 = null, b1 = null;
       for (const id of members[r.id] || [r.id]) {
         const p = pos[id], z = size(id), f = (scaleNow[id] || 1) / (full[id] || 1), badge = badgeRoom(N(id));
-        const nx = cx + (p.x + z.w / 2 - cx) / f, ny = cy + (p.y + z.h / 2 - cy) / f, hw = z.w / f / 2, hh = z.h / f / 2;
+        const hw = z.w / f / 2, hh = z.h / f / 2, up = id !== r.id && mid[N(id).parentId], pf = up && up.f;
+        let nx = cx + (p.x + z.w / 2 - cx) / f, ny = cy + (p.y + z.h / 2 - cy) / f;
+        if (up) { // from its parent, whose own size has grown by another factor
+          const q = pos[N(id).parentId], qz = size(N(id).parentId), dx = p.x + z.w / 2 - q.x - qz.w / 2, gap = Math.abs(dx) - (z.w + qz.w) / 2, sp = N(id).spot && relOff(id);
+          nx = up.x0 + (sp ? sp.x + N(id).spot.x + hw - qz.w / pf / 2 : gap > 0 ? Math.sign(dx) * (gap / Math.max(f, pf) + hw + qz.w / pf / 2) : dx / f);
+          ny = up.y0 + (sp ? sp.y + N(id).spot.y + hh - qz.h / pf / 2 : (p.y + z.h / 2 - q.y - qz.h / 2) / f);
+        }
         const framed = secOf(N(id)) && secOf(N(id)) !== own ? 1 : 0; // a section inside the tree has its frame around it
-        mid[id] = { r: r.id, x0: nx, y0: ny, x1: p.x + z.w / 2, y1: p.y + z.h / 2 }; // its centre at 100% and now
+        mid[id] = { r: r.id, f, x0: nx, y0: ny, x1: p.x + z.w / 2, y1: p.y + z.h / 2 }; // its centre at 100% and now
         rects.push({ x0: nx - hw, x1: nx + hw, y0: ny - hh, y1: ny + hh });
         const a0 = { x0: nx - hw - framed * SEC_PAD, x1: nx + hw + badge / f + framed * SEC_PAD, y0: ny - hh - framed * SEC_TOP, y1: ny + hh + framed * SEC_PAD };
         const gw = chipNow.has(id) && !members[r.id] ? z.w * (1 / CHIP - 1) / 2 : 0, gh = gw && z.h * (1 / CHIP - 1) / 2; // a chip keeps the room of the note it was, so nothing jumps when it turns into one
@@ -2690,6 +2851,7 @@ function setDropTarget(id) {
 }
 
 viewport.addEventListener('pointerdown', e => {
+  if (cellAt) { if (e.button === 0 && e.target === document.activeElement) return; document.activeElement.blur(); } // writing in a table: a click in the cell places the caret, one elsewhere ends it
   const hit = e.button === 0 && e.target.closest && e.target.closest('.hit');
   if (hit && !spaceDown) { e.preventDefault(); selectLink(hit.dataset.link); return; }
   const nodeEl = e.target.closest('.node');
@@ -2765,6 +2927,7 @@ viewport.addEventListener('pointerdown', e => {
     return;
   }
   if (id === editingId) return; // let text selection happen
+  if (e.button === 0 && e.target.closest('.t-add')) { e.preventDefault(); growTable(id, e.target.closest('.t-add').dataset.t); return; }
 
   if (e.target.classList.contains('fold')) {
     e.stopPropagation(); select(id); if (foldedByHand(id)) toggleFold(id); else toggleCollapse(id); return;
@@ -2883,6 +3046,11 @@ viewport.addEventListener('pointermove', e => {
 });
 
 const markDropped = ids => { const group = {}; for (const id of ids) if (N(id) && !isChild(N(id))) placedByHand.set(id, group); }; // dragged together, they stay together
+// a note with a place of its own beside its parent was dragged: that is its place now
+function moveSpot(n, from) {
+  const f = spotScale(n.parentId, childrenOf(n.parentId), computeScales(1));
+  n.spot = { x: Math.round(n.spot.x + (n.x - from.x) / f), y: Math.round(n.spot.y + (n.y - from.y) / f) };
+}
 function endDrag(e) {
   const d = dragState; if (!d) return;
   dragState = null;
@@ -2943,7 +3111,7 @@ function endDrag(e) {
       for (const m of multi) {
         const n = N(m); if (!n || !d.start[m]) continue;
         const dx = n.x - d.start[m].x, dy = n.y - d.start[m].y;
-        if (n.parentId && N(n.parentId)) { if (!set.has(n.parentId) && !autoOn()) { addNudge(n, dx, dy); lastNudgeY[n.id] = nudgeOf(n).y; } }
+        if (n.parentId && N(n.parentId)) { if (n.spot) { if (!set.has(n.parentId)) moveSpot(n, d.start[m]); } else if (!set.has(n.parentId) && !autoOn()) { addNudge(n, dx, dy); lastNudgeY[n.id] = nudgeOf(n).y; } }
         else { const t = into || dropSection(n, n.id === d.id ? pt : null, effSec(n)); if (t) n.section = t; else delete n.section; for (const c of descendants(n.id)) if (set.has(c) && N(c)) delete N(c).section; }
       }
       const tucked = {};
@@ -2966,13 +3134,14 @@ function endDrag(e) {
         const parentSec = dropped.parentId && N(dropped.parentId) ? effSec(N(dropped.parentId)) : null;
         if ((target || null) === parentSec && !(d.drop && !dropped.parentId)) delete dropped.section; // same as its parent: just follow it
         else dropped.section = target || false;
-        hold = !d.drop && isChild(dropped) && target && target !== parentSec && (target !== was || !!(dropped.nudge && dropped.nudge.any))
+        hold = !d.drop && isChild(dropped) && !dropped.spot && target && target !== parentSec && (target !== was || !!(dropped.nudge && dropped.nudge.any))
           && !all().some(o => o !== dropped && o.parentId === dropped.parentId && effSec(o) === target);
         const went = new Set(d.moving); // the notes under it that moved with it go in or out of the section with it
         for (const c of descendants(dropped.id)) if (went.has(c) && N(c)) delete N(c).section;
       }
       const mn = N(d.id);
-      if (!hold && !autoOn() && !d.drop && mn && mn.parentId && N(mn.parentId) && d.start[d.id]) {
+      const spot = mn && mn.spot && isChild(mn) && !d.drop && d.start[d.id]; if (spot) moveSpot(mn, spot);
+      if (!hold && !spot && !autoOn() && !d.drop && mn && mn.parentId && N(mn.parentId) && d.start[d.id]) {
         const dx = mn.x - d.start[d.id].x, dy = mn.y - d.start[d.id].y;
         addNudge(mn, dx, dy); lastNudgeY[mn.id] = nudgeOf(mn).y; // keep its place among siblings
         if (d.moving.length === 1) for (const c of childrenOf(mn.id)) addNudge(c, -dx, -dy); // Alt: the branch stays put
@@ -3003,7 +3172,7 @@ function endDrag(e) {
         updateToolbar(); return;
       }
       // click a note: select it and bring its branch into view; click it again (or double-click) to write
-      if (d.wasSelected || pendingFocus) { clearTimeout(pendingFocus); pendingFocus = 0; editAt(d.id, e.clientX, e.clientY); return; }
+      if (d.wasSelected || pendingFocus) { clearTimeout(pendingFocus); pendingFocus = 0; if (!editCellAt(d.id, e.clientX, e.clientY)) editAt(d.id, e.clientX, e.clientY); return; }
       const id = d.id;
       if (openNoteLink(id) && /^mindview:/i.test(N(id).url)) return; // a shortcut: focus went to the linked note
       pendingFocus = setTimeout(() => { pendingFocus = 0; if (N(id) && selectedId === id && !editingId) focusBranch(id); }, 260); // wait: it may be a double-click
@@ -3031,7 +3200,7 @@ viewport.addEventListener('dblclick', e => {
     const id = nodeEl.dataset.id;
     // double-click writes (the second click of it already started editing); while writing it selects a word
     clearTimeout(pendingFocus); pendingFocus = 0;
-    if (editingId === id) return;
+    if (editingId === id || editCellAt(id, e.clientX, e.clientY)) return;
     editAt(id, e.clientX, e.clientY);
     return;
   }
@@ -3081,15 +3250,15 @@ viewport.addEventListener('contextmenu', e => {
   const under = document.elementFromPoint(e.clientX, e.clientY) || e.target;
   const nodeEl = under.closest && under.closest('.node:not(.zhide)');
   if (nodeEl && under.closest('.handle, .fold') && toggleFold(nodeEl.dataset.id)) return; // fold or unfold its children
-  if (nodeEl) openNodeMenu(nodeEl.dataset.id, e.clientX, e.clientY);
+  if (nodeEl) openNodeMenu(nodeEl.dataset.id, e.clientX, e.clientY, under.closest('.tbl td, .tbl th'));
 });
 /* right-click a note: its context menu */
-function openNodeMenu(id, sx, sy) {
+function openNodeMenu(id, sx, sy, cell) {
   if (editingId && editingId !== id) commitEdit();
   clearTimeout(pendingFocus); pendingFocus = 0;
   select(id);
   jumpMenu.innerHTML = '<button class="pm-item" data-copylink="1"><span class="pm-name">Copy link</span></button>' +
-    (N(id).url ? '<button class="pm-item" data-unlinkurl="1"><span class="pm-name">Remove link</span></button>' : '') +
+    (N(id).url ? '<button class="pm-item" data-unlinkurl="1"><span class="pm-name">Remove link</span></button>' : '') + tableMenu(N(id), cell) +
     modMenuItems().filter(it => !it.show || it.show(N(id))).map(it => `<button class="pm-item" data-moditem="${esc(it.key)}"><span class="pm-name">${esc(typeof it.label === 'function' ? it.label(N(id)) : it.label)}</span></button>`).join('');
   nodeMenuFor = id;
   jumpMenu.classList.add('node-menu');
@@ -3278,7 +3447,7 @@ async function shareBusyWhile(text, fn) {
 }
 // everything on screen goes to disk first, so the shared copy is made from what you see
 function flushForShare() { if (editingId) finishEditing(true); clearTimeout(saveTimer); saveTimer = null; doc.updated = Date.now(); store.saveSync(currentId, serialize()); saveState.textContent = 'Saved'; saveState.className = 'save-state'; }
-function reloadAfterShare() { openProject(currentId); }
+function reloadAfterShare() { openProject(currentId); return placing; } // done once what was arranged is in place
 /* live sync (main process, live.js): what the others change comes in while you work */
 // main asks for what is on screen before it combines it with the others' changes; saving waits until liveApply
 function liveTake(id) {
@@ -3527,6 +3696,63 @@ function resetCanvas() {
   toolbar.hidden = true; $('#toast').hidden = true;
 }
 
+/* ---- notes an AI app arranged in a row or a grid (doc.toPlace, written by mcp-server.js with guessed sizes):
+   placed again here by their real sizes at 100%, pictures included ---- */
+let placing = Promise.resolve();
+function gridPlaces(cells, columns, gap, x0, y0) { // the same rule as in mcp-server.js
+  const colL = [], colR = [], rowT = [], rowB = [];
+  cells.forEach((c, i) => { const q = i % columns, p = Math.floor(i / columns); colL[q] = Math.max(colL[q] || 0, c.l); colR[q] = Math.max(colR[q] || 0, c.r); rowT[p] = Math.max(rowT[p] || 0, c.t); rowB[p] = Math.max(rowB[p] || 0, c.b); });
+  const xs = [], ys = []; let x = x0, y = y0;
+  colL.forEach((l, q) => { xs[q] = x + l; x = xs[q] + colR[q] + gap; });
+  rowT.forEach((t, p) => { ys[p] = y + t; y = ys[p] + rowB[p] + gap; });
+  return cells.map((_, i) => ({ x: Math.round(xs[i % columns]), y: Math.round(ys[Math.floor(i / columns)]) }));
+}
+async function settlePlaces() {
+  if (!Array.isArray(doc.toPlace)) { delete doc.toPlace; return; }
+  const mine = doc, wait = ms => new Promise(res => setTimeout(res, ms));
+  const famOf = p => (p.ids || []).filter(N).flatMap(id => [id, ...descendants(id)]);
+  const ids = [...new Set(doc.toPlace.flatMap(famOf))];
+  for (const id of ids) if (els[id]) ungone(id);
+  const pics = ids.flatMap(id => (els[id] ? [...els[id].querySelectorAll('.imgs img, .pin-body img')] : [])).filter(i => !i.complete);
+  if (pics.length) await Promise.race([wait(4000), Promise.all(pics.map(i => new Promise(res => { i.addEventListener('load', res); i.addEventListener('error', res); })))]);
+  while (doc === mine && (dragState || editingId || cellAt || viewAnimating)) await wait(300);
+  if (doc !== mine || !Array.isArray(doc.toPlace)) return;
+  const plans = doc.toPlace; delete doc.toPlace;
+  const canon = canonNodes(), k = view().k;
+  cancelAnimationFrame(layoutAnim);
+  for (const p of plans) {
+    const list = (p.ids || []).filter(i => canon[i]), par = list.length && isChild(N(list[0])) ? N(list[0]).parentId : null;
+    if (!list.length || list.some(i => (isChild(N(i)) ? N(i).parentId : null) !== par)) continue;
+    // everything unfolded, at 100%
+    doc.nodes = Object.fromEntries(Object.entries(canon).map(([i, n]) => [i, { ...n }])); touch(); spreadReset();
+    let cells, below = 0;
+    forcedDepth = 99; view().k = 1;
+    try {
+      applyScales(1, true);
+      for (const i of ids) delete sizedAt[i];
+      sizeUp([...new Set([...list.flatMap(i => [i, ...descendants(i)]), ...(par ? [par] : [])])]);
+      const pos = layoutTargets();
+      cells = list.map(i => {
+        const o = pos[i], c = { l: 0, t: 0, r: 0, b: 0 };
+        const walk = j => { const q = pos[j], z = size(j); c.l = Math.max(c.l, o.x - q.x); c.t = Math.max(c.t, o.y - q.y); c.r = Math.max(c.r, q.x + z.w - o.x); c.b = Math.max(c.b, q.y + z.h - o.y); if (!kidsHidden(N(j))) for (const h of childrenOf(j)) walk(h.id); };
+        walk(i); return c;
+      });
+      if (par) below = size(par).h + 60;
+    } finally { forcedDepth = null; view().k = k; }
+    const off = n => { let x = 0, y = 0, s = SEC(effSec(n)), g = 0; while (s && g++ < 20) { x += s.ox || 0; y += s.oy || 0; s = SEC(s.parent); } return { x, y }; };
+    const at = gridPlaces(cells, Math.max(1, p.columns || 1), p.gap || 0, p.x || 0, p.y == null ? below : p.y);
+    list.forEach((i, q) => {
+      if (!par) { canon[i] = { ...canon[i], x: at[q].x, y: at[q].y }; return; }
+      const a = off(N(i)), b = off(N(par));
+      canon[i] = { ...canon[i], spot: { x: at[q].x - a.x + b.x, y: at[q].y - a.y + b.y } };
+    });
+  }
+  doc.nodes = canon; touch(); spreadReset();
+  for (const i in measuredScale) delete measuredScale[i];
+  for (const i in sizeCache) delete sizeCache[i];
+  render(); fromCanon(); settleLayout(); render(); scheduleSave();
+}
+
 function openProject(id) {
   if (modsMenu && !modsMenu.hidden) closeMods();
   if (currentId && currentId !== id) { if (editingId) commitEdit(); store.saveSync(currentId, serialize()); }
@@ -3557,6 +3783,7 @@ function openProject(id) {
     delete doc.needsTidy;
     render(); scheduleSave();
   }
+  placing = settlePlaces();
   if (!doc.viewSet) requestAnimationFrame(() => { fitAll(false); doc.viewSet = true; });
   setTimeout(() => { if (host && host.share) refreshShare(); }, 0);
   refreshMods(); applyThemeMode(); syncMods().then(() => { modEmit('open', doc); checkMissingMods(); });
@@ -3751,7 +3978,7 @@ function findPaint() {
 }
 function findRun() {
   const q = findInput.value.trim().toLowerCase();
-  findAll = !q ? [] : all().filter(n => (n.text || '').toLowerCase().includes(q) || (n.body || '').toLowerCase().includes(q));
+  findAll = !q ? [] : all().filter(n => (n.text || '').toLowerCase().includes(q) || (n.body || '').toLowerCase().includes(q) || (hasTable(n) && n.table.rows.some(r => r.some(c => c.toLowerCase().includes(q)))));
   findAt = 0; findPaint();
 }
 function openFind() { if (editingId) finishEditing(true); findBox.hidden = false; findInput.select(); findInput.focus(); findRun(); }

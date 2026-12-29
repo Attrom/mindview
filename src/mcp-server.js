@@ -6,10 +6,12 @@
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
+const crypto = require('crypto');
 
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 const COLORS = ['none', 'amber', 'red', 'pink', 'violet', 'blue', 'teal', 'green'];
 const SIZES = ['sm', 'md', 'lg'];
+const LAYOUTS = ['row', 'column', 'grid', 'auto'];
 
 /* ---------------- the tools ---------------- */
 
@@ -24,17 +26,28 @@ const note = {
     color: { type: 'string', enum: COLORS },
     size: { type: 'string', enum: SIZES },
     url: { type: 'string', description: 'Link followed when the note is clicked: a web address, or a mindview:// link to a note or section (clicking brings it into view). Empty string removes it.' },
-    x: { type: 'number', description: 'Left edge on the canvas, top-level notes only. Notes are about 220 wide and 60 to 90 tall; leave about 40 between them.' },
-    y: { type: 'number', description: 'Top edge on the canvas, top-level notes only (y grows downwards).' },
+    x: { type: 'number', description: 'Place by hand. Top-level note: its left edge on the canvas. Note under another note: how far its left edge is from its parent\'s left edge (it then keeps that place beside its parent). Notes are about 220 wide and 60 to 90 tall; leave about 40 between them. To put several in a row or a grid, arrange_notes is easier.' },
+    y: { type: 'number', description: 'Same for the top edge (y grows downwards).' },
+    width: { type: 'number', description: 'Width of the note at 100% zoom, for a wide picture or table (a timeline reads well at 900). 0 goes back to the normal width.' },
+    images: { type: 'array', description: 'Pictures to add to the note. Give each as exactly one of svg, path or base64. For something you draw, such as a timeline or a chart, svg is simplest; give the note a `width` so it can be read.', items: { type: 'object', properties: {
+      svg: { type: 'string', description: 'The complete SVG source, with a viewBox. Use a solid background: the app has dark and light themes.' },
+      path: { type: 'string', description: 'Full path of a picture on the computer Mindview runs on.' },
+      base64: { type: 'string', description: 'The picture file, base64-encoded (png, jpg, gif, webp, bmp, avif or svg).' },
+      in: { type: 'string', enum: ['note', 'description'], description: 'Show it in the note on the canvas (default), or only with the description.' } } } },
+    remove_images: { type: 'array', items: { type: 'string' }, description: 'Pictures to take off the note, by the names read_project gives, or ["all"]. Done before `images` are added.' },
+    table: { type: 'object', description: 'The table shown in the note; replaces the one there. No rows removes it.', properties: { rows: { type: 'array', items: { type: 'array', items: { type: 'string' } } }, header: { type: 'boolean', description: 'The first row is a header (default true).' } }, required: ['rows'] },
+    cells: { type: 'array', description: 'Change single cells of the table, leaving the rest as it is. Rows and columns count from 1, the header row included; one past the end adds a row or column.', items: { type: 'object', properties: { row: { type: 'number' }, column: { type: 'number' }, text: { type: 'string' } }, required: ['row', 'column', 'text'] } },
     section: { type: 'string', description: 'Put the note in this section (its id or label). Empty string takes it out. A section frame wraps its notes by itself.' },
   },
 };
 const TOOLS = [
   { name: 'list_projects', description: 'List the Mindview projects (id, name, number of notes).', inputSchema: { type: 'object', properties: {} } },
-  { name: 'read_project', description: 'Read a project as an indented outline of its notes (ids in brackets), with arrows between notes listed below. Give `note` to read one note in full with its branch, or `query` to list only the notes whose title or description contains the text.',
+  { name: 'read_project', description: 'Read a project as an indented outline of its notes (ids in brackets), with arrows and sections listed below. Notes placed by hand show their position. Give `note` to read one note in full with its branch, or `query` to list only the notes whose title, description or table contains the text.',
     inputSchema: { type: 'object', properties: { project: { type: 'string', description: 'Project id or name.' }, note: { type: 'string' }, query: { type: 'string' } }, required: ['project'] } },
   { name: 'write_notes', description: 'Add new notes and/or change existing ones, several at once. A note with `id` is changed (only the fields given); a note without is added. Notes form a tree through `parent`; build a whole branch in one call by giving new notes a `ref` and using it as the `parent` of later ones.',
     inputSchema: { type: 'object', properties: { project: { type: 'string' }, notes: { type: 'array', items: note, minItems: 1 } }, required: ['project', 'notes'] } },
+  { name: 'arrange_notes', description: 'Lay notes out in a row (left to right), a column or a grid, in the order given, spaced by their real size so nothing overlaps. Example: the days of a month left to right, or as a calendar with layout grid and columns 7. The notes must all be top-level, or all sit under the same parent. What hangs under a note comes along. Layout "auto" hands notes under a parent back to the automatic tree layout.',
+    inputSchema: { type: 'object', properties: { project: { type: 'string' }, notes: { type: 'array', items: { type: 'string' }, description: 'Note ids, in order.' }, section: { type: 'string', description: 'Instead of notes: all top-level notes of this section (id or label), in reading order.' }, layout: { type: 'string', enum: LAYOUTS }, columns: { type: 'number', description: 'Grid only: notes per line.' }, gap: { type: 'number', description: 'Space between notes, default 40.' }, x: { type: 'number', description: 'Left edge of the whole block: on the canvas, or from the parent\'s left edge. Left out: where the notes are now, or below their parent.' }, y: { type: 'number', description: 'Top edge of the whole block, likewise.' } }, required: ['project', 'layout'] } },
   { name: 'delete_notes', description: 'Delete notes. The notes under a deleted note are deleted with it.',
     inputSchema: { type: 'object', properties: { project: { type: 'string' }, ids: { type: 'array', items: { type: 'string' }, minItems: 1 } }, required: ['project', 'ids'] } },
   { name: 'link_notes', description: 'Draw an arrow between two notes that are not parent and child (or remove it with remove: true).',
@@ -55,6 +68,84 @@ const TOOLS = [
 const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
 const first = s => String(s || '').split('\n')[0];
 const fail = msg => { const e = new Error(msg); e.expected = true; return e; };
+
+/* ---- pictures ---- */
+const MAX_IMAGE = 8 * 1024 * 1024; // the most live sync carries
+function imageType(buf) {
+  const at = (i, t) => buf.toString('latin1', i, i + t.length) === t;
+  if (at(1, 'PNG')) return 'png';
+  if (buf[0] === 0xff && buf[1] === 0xd8) return 'jpg';
+  if (at(0, 'GIF8')) return 'gif';
+  if (at(0, 'RIFF') && at(8, 'WEBP')) return 'webp';
+  if (at(0, 'BM')) return 'bmp';
+  if (at(4, 'ftypavi')) return 'avif';
+  return /^\uFEFF?\s*(<\?xml[\s\S]*?\?>\s*)?(<!--[\s\S]*?-->\s*|<!DOCTYPE[^>]*>\s*)*<svg[\s>]/i.test(buf.toString('utf8', 0, 4096)) ? 'svg' : null;
+}
+// shown as a picture, an svg needs its namespace, and a size to have a shape
+function wholeSvg(text) {
+  return text.replace(/<svg\b([^>]*)>/i, (all, attrs) => {
+    if (!/\sxmlns\s*=/.test(attrs)) attrs = ' xmlns="http://www.w3.org/2000/svg"' + attrs;
+    const vb = /\sviewBox\s*=\s*["']\s*[-\d.e]+[\s,]+[-\d.e]+[\s,]+([\d.e]+)[\s,]+([\d.e]+)/i.exec(attrs), has = k => new RegExp('\\s' + k + '\\s*=\\s*["\']\\s*[\\d.]+(px)?\\s*["\']', 'i').test(attrs);
+    if (vb && !(has('width') && has('height'))) attrs = ` width="${vb[1]}" height="${vb[2]}"` + attrs.replace(/\s(width|height)\s*=\s*("[^"]*"|'[^']*')/gi, '');
+    return `<svg${attrs}>`;
+  });
+}
+function readImage(a) { // {svg | path | base64} -> { buf, ext }
+  if (!a || [a.svg, a.path, a.base64].filter(v => v !== undefined && v !== '').length !== 1) throw fail('Give each picture as exactly one of svg, path or base64.');
+  if (a.in !== undefined && a.in !== 'note' && a.in !== 'description') throw fail('A picture goes in "note" or "description".');
+  let buf;
+  if (a.svg) buf = Buffer.from(String(a.svg), 'utf8');
+  else if (a.base64) buf = Buffer.from(String(a.base64).replace(/^data:[^,]*,/, ''), 'base64');
+  else {
+    const p = String(a.path); let st = null; try { st = fs.statSync(p); } catch { /* not there */ }
+    if (!path.isAbsolute(p) || !st || !st.isFile()) throw fail(`There is no picture at "${p}" on the computer Mindview runs on. Give a full path, or send the picture as svg or base64.`);
+    if (st.size > MAX_IMAGE) throw fail('A picture can be at most 8 MB.');
+    buf = fs.readFileSync(p);
+  }
+  if (buf.length > MAX_IMAGE) throw fail('A picture can be at most 8 MB.');
+  const ext = imageType(buf);
+  if (!ext) throw fail('That is not a picture Mindview can show (png, jpg, gif, webp, bmp, avif or svg).');
+  if (ext === 'svg') { if (!/<\/svg>\s*$/i.test(buf.toString('utf8'))) throw fail('The svg is not complete: it must end with </svg>.'); buf = Buffer.from(wholeSvg(buf.toString('utf8')), 'utf8'); }
+  return { buf, ext };
+}
+
+/* ---- tables: n.table = { head: true|false, rows: [[text, ...], ...] }, every row equally long ---- */
+const MAX_ROWS = 300, MAX_COLS = 30;
+function makeTable(rows, head) {
+  if (!Array.isArray(rows) || rows.some(r => !Array.isArray(r))) throw fail('A table is a list of rows, each a list of texts.');
+  const cols = Math.max(0, ...rows.map(r => r.length));
+  if (rows.length > MAX_ROWS || cols > MAX_COLS) throw fail(`A table holds at most ${MAX_ROWS} rows and ${MAX_COLS} columns.`);
+  if (!rows.length || !cols) return null;
+  return { head: head !== false, rows: rows.map(r => Array.from({ length: cols }, (_, i) => (r[i] === undefined || r[i] === null ? '' : String(r[i])))) };
+}
+const hasTable = n => !!(n.table && Array.isArray(n.table.rows) && n.table.rows.length);
+
+/* ---- sizes, guessed: only an open window knows them. Used for a first placement, which the app makes exact (settlePlaces in app.js) ---- */
+const FONT = { sm: 13.5, md: 16, lg: 21 };
+let shapeOf = () => 0.6; // a picture's height for a width of 1
+function guessSize(d, n) {
+  let depth = 0, root = n; while (root.parentId && d.nodes[root.parentId] && depth < 99) { root = d.nodes[root.parentId]; depth++; }
+  const tree = depth > 0 || Object.values(d.nodes).some(o => o.parentId === n.id), em = tree ? Math.max(8, FONT[root.size || 'md'] * Math.pow(0.82, depth)) : FONT[n.size || 'md'];
+  const longest = Math.max(0, ...String(n.text || '').split('\n').map(t => t.length)), t = hasTable(n) ? n.table.rows : null;
+  let w = tree ? (depth ? 12 : 11) : (n.images || []).length ? 14 : Math.min(17, Math.max(9, longest * 0.55 + 2.1)), tw = 0;
+  if (t) for (let c = 0; c < t[0].length; c++) tw += Math.min(16, Math.max(3, ...t.map(r => r[c].length * 0.5))) + 1.2;
+  if (n.width) w = n.width / em; else if (t) w = Math.max(9, tw + 2.1);
+  const lines = String(n.text || '').split('\n').reduce((s, l) => s + Math.max(1, Math.ceil(l.length * 0.55 / (w - 2.1))), 0);
+  let h = 1.7 + (n.text || !(t || (n.images || []).length) ? lines * 1.42 : 0);
+  if ((n.images || []).length) h += n.width ? n.images.reduce((s, i) => s + (w - 2.1) * shapeOf(i), 0.5) : Math.min(10, 12 * shapeOf(n.images[0])) + 0.5;
+  if (t) h += t.length * 1.9 + 0.5;
+  return { w: Math.round(w * em), h: Math.round(h * em) };
+}
+// cells: [{ l, t, r, b }], how far each block reaches left, above, right and below its note's top-left corner.
+// Returns where each note goes. The same rule is in app.js (gridPlaces), for the real sizes.
+function gridPlaces(cells, columns, gap, x0, y0) {
+  const colL = [], colR = [], rowT = [], rowB = [];
+  cells.forEach((c, i) => { const q = i % columns, p = Math.floor(i / columns); colL[q] = Math.max(colL[q] || 0, c.l); colR[q] = Math.max(colR[q] || 0, c.r); rowT[p] = Math.max(rowT[p] || 0, c.t); rowB[p] = Math.max(rowB[p] || 0, c.b); });
+  const xs = [], ys = []; let x = x0, y = y0;
+  colL.forEach((l, q) => { xs[q] = x + l; x = xs[q] + colR[q] + gap; });
+  rowT.forEach((t, p) => { ys[p] = y + t; y = ys[p] + rowB[p] + gap; });
+  return cells.map((_, i) => ({ x: Math.round(xs[i % columns]), y: Math.round(ys[Math.floor(i / columns)]) }));
+}
 
 function modHeader(source) {
   const m = /^\s*\/\*\s*@mindview-mod\s*([\s\S]*?)\*\//.exec(source); if (!m) return null;
@@ -85,12 +176,55 @@ function makeOps(dataDir) {
     return hit.id;
   };
   const sectionOf = (d, n) => { let s = n; while (s && s.section === undefined && s.parentId) s = d.nodes[s.parentId]; return s && s.section && d.sections && d.sections[s.section] ? d.sections[s.section].label || '' : ''; };
+  const effSec = (d, n) => { for (let m = n, g = 0; m && g < 60; g++, m = d.nodes[m.parentId]) if (m.section !== undefined) return m.section && (d.sections || {})[m.section] ? m.section : null; return null; };
+  // a section dragged away from its tree carries an offset (ox, oy) that its notes are drawn with
+  const secOff = (d, n) => { let x = 0, y = 0, s = (d.sections || {})[effSec(d, n)], g = 0; while (s && g++ < 20) { x += s.ox || 0; y += s.oy || 0; s = d.sections[s.parent]; } return { x, y }; };
+  const relOff = (d, n) => { const p = d.nodes[n.parentId], a = secOff(d, n), b = p ? secOff(d, p) : a; return { x: a.x - b.x, y: a.y - b.y }; };
+  // where a note is: on the canvas for a top-level one, from its parent for one placed by hand under another, else null (its tree places it)
+  const placeOf = (d, n) => { if (!d.nodes[n.parentId]) return { x: Math.round(n.x), y: Math.round(n.y) }; if (!n.spot) return null; const o = relOff(d, n); return { x: Math.round(n.spot.x + o.x), y: Math.round(n.spot.y + o.y) }; };
+  function setPlace(d, n, x, y) {
+    delete n.nudge;
+    if (!d.nodes[n.parentId]) { if (x !== undefined) n.x = Math.round(Number(x) || 0); if (y !== undefined) n.y = Math.round(Number(y) || 0); delete n.spot; return; }
+    const was = placeOf(d, n) || { x: 0, y: 0 }, o = relOff(d, n), v = (a, b) => (a === undefined ? b : Math.round(Number(a) || 0));
+    n.spot = { x: v(x, was.x) - o.x, y: v(y, was.y) - o.y };
+    if (d.nodes[n.parentId]) { n.x = d.nodes[n.parentId].x + n.spot.x; n.y = d.nodes[n.parentId].y + n.spot.y; }
+  }
+  // placed again before the window made an earlier arrangement exact: that one no longer holds
+  const dropPlans = (d, ids) => { if (!Array.isArray(d.toPlace)) return; d.toPlace = d.toPlace.filter(p => !p.ids.some(i => ids.includes(i))); if (!d.toPlace.length) delete d.toPlace; };
+  // how far a note with everything under it reaches from its top-left corner (a guess: see guessSize)
+  function reach(d, n) {
+    const z = guessSize(d, n), box = { l: 0, t: 0, r: z.w, b: z.h }, ks = kids(d, n.id), add = (c, x, y) => { box.l = Math.max(box.l, c.l - x); box.t = Math.max(box.t, c.t - y); box.r = Math.max(box.r, x + c.r); box.b = Math.max(box.b, y + c.b); };
+    const free = ks.filter(k => !k.spot).map(k => reach(d, k)), sum = free.reduce((s, c) => s + c.t + c.b + 16, -16);
+    let y = (z.h - sum) / 2; for (const c of free) { add(c, z.w + 70, y + c.t); y += c.t + c.b + 16; }
+    for (const k of ks) if (k.spot) { const p = placeOf(d, k); add(reach(d, k), p.x, p.y); }
+    return box;
+  }
+  const boxOf = (d, n) => { const b = reach(d, n); return { x0: n.x - b.l, y0: n.y - b.t, x1: n.x + b.r, y1: n.y + b.b }; };
+  const images = path.join(dataDir, 'images');
+  shapeOf = name => {
+    try {
+      if (!/^[\w.-]+$/.test(name)) return 0.6;
+      const fd = fs.openSync(path.join(images, name), 'r'), b = Buffer.alloc(2048); try { fs.readSync(fd, b, 0, 2048, 0); } finally { fs.closeSync(fd); }
+      if (name.endsWith('.png')) return b.readUInt32BE(20) / b.readUInt32BE(16) || 0.6;
+      if (name.endsWith('.gif')) return b.readUInt16LE(8) / b.readUInt16LE(6) || 0.6;
+      const tag = (/<svg\b[^>]*>/i.exec(b.toString('utf8')) || [''])[0], q = k => +(new RegExp('\\s' + k + '\\s*=\\s*["\']\\s*([\\d.]+)', 'i').exec(tag) || [])[1];
+      return q('height') / q('width') || 0.6;
+    } catch { return 0.6; }
+  };
+  const saveImage = ({ buf, ext }) => { // as the app names them: by content
+    fs.mkdirSync(images, { recursive: true });
+    const name = crypto.createHash('sha1').update(buf).digest('hex').slice(0, 20) + '.' + ext, f = path.join(images, name);
+    if (!fs.existsSync(f)) fs.writeFileSync(f, buf);
+    return name;
+  };
   const line = (d, n, depth) => {
     const tags = [];
     if (n.color && n.color !== 'none') tags.push(n.color);
     if (n.body) tags.push('has description');
     if (n.url) tags.push('link');
     if ((n.images || []).length + (n.bodyImages || []).length) tags.push('images');
+    if (hasTable(n)) tags.push(`table ${n.table.rows.length}x${n.table.rows[0].length}`);
+    const at = placeOf(d, n); if (at) tags.push(d.nodes[n.parentId] ? `placed ${at.x},${at.y} from its parent` : `at ${at.x},${at.y}`);
     const sec = !n.parentId || n.section !== undefined ? sectionOf(d, n) : '';
     if (sec) tags.push('section: ' + sec);
     return `${'  '.repeat(depth)}- [${n.id}] ${first(n.text) || '(untitled)'}${tags.length ? '  (' + tags.join(', ') + ')' : ''}`;
@@ -113,6 +247,10 @@ function makeOps(dataDir) {
         out.push(`Colour: ${n.color || 'none'}, size: ${n.size || 'md'}`);
         if (n.url) out.push('Link: ' + n.url);
         const sec = sectionOf(d, n); if (sec) out.push('Section: ' + sec);
+        const at = placeOf(d, n); if (at) out.push(d.nodes[n.parentId] ? `Placed by hand: ${at.x},${at.y} from its parent's top-left corner` : `Position: ${at.x},${at.y}`);
+        if (n.width) out.push('Width: ' + n.width);
+        for (const [k, where] of [['images', 'the note'], ['bodyImages', 'the description']]) if ((n[k] || []).length) out.push(`Pictures in ${where}: ` + n[k].map(i => (/^data:/.test(i) ? '(inline picture)' : i)).join(', '));
+        if (hasTable(n)) out.push(`Table (${n.table.head ? 'row 1 is the header' : 'no header'}):\n` + n.table.rows.map((r, i) => `${i + 1} | ` + r.map(c => c.replace(/\n/g, ' / ')).join(' | ')).join('\n'));
         if (n.body) out.push('Description:\n' + n.body);
         const sub = outline(d, n.id, 0, []); if (sub.length) out.push('Notes under it:\n' + sub.join('\n'));
         const ar = arrows(d, new Set([n.id])); if (ar.length) out.push('Arrows:\n' + ar.join('\n'));
@@ -120,7 +258,7 @@ function makeOps(dataDir) {
       }
       if (query) {
         const q = String(query).toLowerCase();
-        const hits = Object.values(d.nodes).filter(n => (n.text || '').toLowerCase().includes(q) || (n.body || '').toLowerCase().includes(q));
+        const hits = Object.values(d.nodes).filter(n => (n.text || '').toLowerCase().includes(q) || (n.body || '').toLowerCase().includes(q) || (hasTable(n) && n.table.rows.some(r => r.some(c => c.toLowerCase().includes(q)))));
         return { text: hits.length ? `${hits.length} note${hits.length > 1 ? 's' : ''} in "${d.name || id}" matching "${query}":\n` + hits.slice(0, 100).map(n => line(d, n, 0)).join('\n') : `Nothing in "${d.name || id}" matches "${query}".` };
       }
       const out = outline(d, null, 0, []), ar = arrows(d);
@@ -145,12 +283,51 @@ function makeOps(dataDir) {
       save(id, d);
       return { text: `${verb} section [${s.id}] ${s.label || '(no label)'}\nlink: ${linkTo(id, s.id)}`, changed: id };
     },
+    arrange_notes({ project, notes, section, layout, columns, gap, x, y }) {
+      const id = find(project), d = load(id);
+      if (!LAYOUTS.includes(layout)) throw fail(`Layout is one of: ${LAYOUTS.join(', ')}.`);
+      let list;
+      if (Array.isArray(notes) && notes.length) list = [...new Set(notes)].map(n => need(d, n));
+      else if (section) {
+        const s = secOf(d, section); list = Object.values(d.nodes).filter(n => !d.nodes[n.parentId] && n.section === s).sort((a, b) => (Math.abs(a.y - b.y) > 40 ? a.y - b.y : a.x - b.x));
+        if (!list.length) throw fail('That section holds no top-level notes. Give the ids of the notes to arrange in `notes`.');
+      } else throw fail('Give the notes to arrange, or a section.');
+      const up = n => (d.nodes[n.parentId] ? n.parentId : null), pid = up(list[0]);
+      if (list.some(n => up(n) !== pid)) throw fail('Arrange notes that are all top-level, or all under the same parent.');
+      const ids = list.map(n => n.id), p = pid && d.nodes[pid];
+      dropPlans(d, ids);
+      if (layout === 'auto') {
+        if (!p) throw fail('Only notes under a parent have an automatic place.');
+        for (const n of list) { delete n.spot; delete n.nudge; }
+        list.forEach((n, i) => { n.y = p.y + i * 60; });
+        save(id, d);
+        return { text: `${list.length} note${list.length > 1 ? 's are' : ' is'} back in the automatic layout.`, changed: id };
+      }
+      const num = v => (v === undefined || v === null || !Number.isFinite(Number(v)) ? null : Math.round(Number(v)));
+      if (layout === 'grid' && !(num(columns) >= 1)) throw fail('A grid needs columns, for example 7 for a calendar.');
+      const plan = { ids, columns: layout === 'row' ? list.length : layout === 'column' ? 1 : num(columns), gap: Math.max(0, num(gap) === null ? 40 : num(gap)), x: num(x), y: num(y) };
+      const now = list.map(n => placeOf(d, n)).filter(Boolean), least = k => (now.length ? Math.min(...now.map(q => q[k])) : null);
+      if (plan.x === null) plan.x = p ? (now.length === list.length ? least('x') : 0) : least('x');
+      if (plan.y === null && !(p && now.length < list.length)) plan.y = least('y'); // null: just below the parent, once its height is known
+      const at = gridPlaces(list.map(n => reach(d, n)), plan.columns, plan.gap, plan.x, plan.y === null ? guessSize(d, p).h + 60 : plan.y);
+      list.forEach((n, i) => setPlace(d, n, at[i].x, at[i].y));
+      d.toPlace = [...(d.toPlace || []), plan];
+      let text = `Arranged ${list.length} note${list.length > 1 ? 's' : ''}.`;
+      if (!p) { // what else is in the way
+        const b = list.map(n => boxOf(d, n)).reduce((a, c) => ({ x0: Math.min(a.x0, c.x0), y0: Math.min(a.y0, c.y0), x1: Math.max(a.x1, c.x1), y1: Math.max(a.y1, c.y1) }));
+        text += ` The block runs from about ${Math.round(b.x0)},${Math.round(b.y0)} to ${Math.round(b.x1)},${Math.round(b.y1)}.`;
+        const hit = Object.values(d.nodes).filter(n => !d.nodes[n.parentId] && !ids.includes(n.id)).filter(n => { const o = boxOf(d, n); return o.x0 < b.x1 && o.x1 > b.x0 && o.y0 < b.y1 && o.y1 > b.y0; });
+        if (hit.length) text += ` These notes may lie under it: ${hit.slice(0, 12).map(n => `[${n.id}] ${first(n.text) || '(untitled)'}`).join(', ')}.`;
+      }
+      save(id, d);
+      return { text, changed: id };
+    },
     write_notes({ project, notes }) {
       const id = find(project), d = load(id);
       if (!Array.isArray(notes) || !notes.length) throw fail('Give at least one note.');
-      const refs = {}, done = [];
+      const refs = {}, done = [], pictures = notes.map(a => { if (a.images !== undefined && !Array.isArray(a.images)) throw fail('images is a list.'); return (a.images || []).map(readImage); }); // all read first: a bad one stops the call before anything is kept
       const parentOf = v => { if (v === '' || v === null) return null; if (refs[v]) return refs[v]; need(d, v); return v; };
-      for (const a of notes) {
+      for (const [i, a] of notes.entries()) {
         if (a.color !== undefined && !COLORS.includes(a.color)) throw fail(`Unknown colour "${a.color}". Use one of: ${COLORS.join(', ')}.`);
         if (a.size !== undefined && !SIZES.includes(a.size)) throw fail('Size is sm, md or lg.');
         let n;
@@ -159,7 +336,7 @@ function makeOps(dataDir) {
           if (a.parent !== undefined) {
             const p = parentOf(a.parent);
             for (let x = p; x; x = d.nodes[x] && d.nodes[x].parentId) if (x === n.id) throw fail(`Cannot move [${n.id}] under itself or one of its own notes.`);
-            if ((n.parentId || null) !== p) { const sib = kids(d, p); n.parentId = p; n.y = sib.length ? sib[sib.length - 1].y + 60 : (p ? d.nodes[p].y : 0); if (p) { n.x = d.nodes[p].x + 300; delete n.section; } delete n.nudge; }
+            if ((n.parentId || null) !== p) { const sib = kids(d, p); n.parentId = p; n.y = sib.length ? sib[sib.length - 1].y + 60 : (p ? d.nodes[p].y : 0); if (p) { n.x = d.nodes[p].x + 300; delete n.section; } delete n.nudge; delete n.spot; dropPlans(d, [n.id]); }
           }
           done.push(`changed [${n.id}] ${first(a.title !== undefined ? a.title : n.text)}`);
         } else {
@@ -173,13 +350,27 @@ function makeOps(dataDir) {
         if (a.color !== undefined) n.color = a.color;
         if (a.size !== undefined) n.size = a.size;
         if (a.url !== undefined) { if (a.url) { if (!/^(https?|mindview):\/\//i.test(a.url)) throw fail('A link must start with http://, https:// or mindview://'); n.url = a.url; } else delete n.url; }
-        if (a.x !== undefined || a.y !== undefined) {
-          if (n.parentId) throw fail(`[${n.id}] sits under another note, so its place comes from its parent. Only top-level notes take x and y.`);
-          if (a.x !== undefined) n.x = Math.round(Number(a.x) || 0);
-          if (a.y !== undefined) n.y = Math.round(Number(a.y) || 0);
-          delete n.nudge;
-        }
         if (a.section !== undefined) { const s = a.section === '' ? null : secOf(d, a.section); if (s) n.section = s; else if (n.parentId) n.section = false; else delete n.section; }
+        if (a.width !== undefined) { const w = Number(a.width); if (!Number.isFinite(w) || w < 0) throw fail('Width is a number of pixels, or 0 for the normal width.'); if (w) n.width = Math.round(Math.min(4000, Math.max(120, w))); else delete n.width; }
+        if (a.remove_images !== undefined) {
+          const out = [].concat(a.remove_images).map(String), all = out.includes('all');
+          for (const k of ['images', 'bodyImages']) if (n[k]) { n[k] = n[k].filter(v => !all && !out.includes(v)); if (!n[k].length) delete n[k]; }
+        }
+        pictures[i].forEach((pic, q) => { const k = a.images[q].in === 'description' ? 'bodyImages' : 'images'; n[k] = [...(n[k] || []), saveImage(pic)]; });
+        if (a.table !== undefined) { const t = a.table && makeTable(a.table.rows, a.table.header); if (t) n.table = t; else delete n.table; }
+        for (const c of a.cells || []) {
+          if (!hasTable(n)) throw fail(`[${n.id}] has no table. Give it one with \`table\`.`);
+          const rows = n.table.rows, y = Math.round(Number(c.row)) - 1, x = Math.round(Number(c.column)) - 1;
+          if (!(y >= 0 && y <= rows.length && y < MAX_ROWS) || !(x >= 0 && x <= rows[0].length && x < MAX_COLS)) throw fail(`There is no cell at row ${c.row}, column ${c.column}: the table in [${n.id}] is ${rows.length} rows by ${rows[0].length} columns.`);
+          if (y === rows.length) rows.push(rows[0].map(() => ''));
+          if (x === rows[0].length) for (const r of rows) r.push('');
+          rows[y][x] = c.text === undefined || c.text === null ? '' : String(c.text);
+        }
+        if (a.x !== undefined || a.y !== undefined) { setPlace(d, n, a.x, a.y); dropPlans(d, [n.id]); }
+        else if (!a.id && !n.parentId && n.section) { // a new note in a section, no place given: under what the section holds
+          const s = d.sections[n.section], mates = Object.values(d.nodes).filter(o => o !== n && effSec(d, o) === s.id).map(o => ({ o, z: guessSize(d, o) }));
+          n.x = Math.round(mates.length ? Math.min(...mates.map(m => m.o.x)) : s.x + 22); n.y = Math.round(mates.length ? Math.max(...mates.map(m => m.o.y + m.z.h)) + 40 : s.y + 44);
+        }
       }
       save(id, d);
       return { text: done.join('\n'), changed: id };
@@ -273,7 +464,7 @@ if (require.main === module) {
   const viaApp = (tool, args) => new Promise(resolve => {
     let live; try { live = JSON.parse(fs.readFileSync(path.join(dataDir, 'mcp', 'live.json'), 'utf8')); } catch { return resolve(null); }
     const body = JSON.stringify({ tool, args });
-    const req = http.request({ host: '127.0.0.1', port: live.port, method: 'POST', path: '/', timeout: 8000, headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), 'x-mindview': live.token } }, res => {
+    const req = http.request({ host: '127.0.0.1', port: live.port, method: 'POST', path: '/', timeout: 20000, headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), 'x-mindview': live.token } }, res => {
       let s = ''; res.setEncoding('utf8'); res.on('data', c => { s += c; }); res.on('end', () => { try { resolve(res.statusCode === 200 ? JSON.parse(s) : null); } catch { resolve(null); } });
     });
     req.on('timeout', () => req.destroy()); req.on('error', () => resolve(null)); req.end(body);
