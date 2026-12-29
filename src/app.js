@@ -216,7 +216,8 @@ function kidsP(n) {
   return d === fd + 2 && focusOpen.has(n.id) ? 1 : 0;
 }
 const pOf = n => (n.parentId && N(n.parentId) ? kidsP(N(n.parentId)) : levelP(0));
-const isHidden = n => pOf(n) < 1; // levels only show once fully unfolded
+const foldedAway = n => pOf(n) < 1; // levels only show once fully unfolded
+const isHidden = n => foldedAway(n) || inShut(n);
 const kidsHidden = n => kidsP(n) <= 0;
 function clearFocus() {
   if (!focusId) return;
@@ -245,7 +246,7 @@ const shellSteady = () => bodyShell && bodyShell.isConnected && !bodyShell.class
 
 function serialize() {
   if (typeof computeRequires === 'function' && modMetas) { const r = computeRequires(); if (r.length) doc.requires = r; else delete doc.requires; }
-  return JSON.stringify({ ...doc, nodes: canonNodes() }, null, 1);
+  return JSON.stringify({ ...doc, nodes: canonNodes(), sections: canonSections() }, null, 1);
 }
 
 let migrated = false; const wasFolded = [];
@@ -315,7 +316,7 @@ window.addEventListener('beforeunload', () => {
 
 /* ---------------- history ---------------- */
 
-function snapshot() { return JSON.stringify({ n: canonNodes(), l: doc.links || [], s: doc.sections || {} }); }
+function snapshot() { return JSON.stringify({ n: canonNodes(), l: doc.links || [], s: canonSections() }); }
 function checkpoint() {
   undoStack.push(snapshot());
   if (undoStack.length > 300) undoStack.shift();
@@ -449,7 +450,7 @@ function paintLevels() {
   for (const n of all()) {
     const el = els[n.id]; if (!el) continue;
     const pinned = n.id === editingId || n.id === freshId || folding.has(n.id);
-    const pv = pinned ? 1 : pOf(n) >= 1 ? 1 : 0; // a level pops in once fully unfolded (no half-faded stage)
+    const pv = pinned ? 1 : isHidden(n) ? 0 : 1; // a level pops in once fully unfolded (no half-faded stage)
     if (goneNow.has(n.id)) continue; // off the page
     el.style.setProperty('--p', pv);
     el.classList.toggle('zhide', pv <= 0);
@@ -539,7 +540,7 @@ function boundsAtDepth(d) {
   const pos = layoutTargets();
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (const n of all()) {
-    if (depthOf(n) > d) continue;
+    if (depthOf(n) > d || inShut(n)) continue;
     const s = size(n.id), p = pos ? pos[n.id] : n;
     x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y);
     x1 = Math.max(x1, p.x + s.w); y1 = Math.max(y1, p.y + s.h);
@@ -600,7 +601,7 @@ function renderNode(n, el) {
   el.classList.toggle('msel', multi.has(n.id));
   const folded = kids.length > 0 && kidsP(n) < 1; // +N stays until the children have fully unfolded
   el.classList.toggle('collapsed', folded && !foldedByHand(n.id)); // the stacked-card look hints at notes the zoom folded; folded by hand they are simply gone
-  const pv = n.id === editingId || n.id === freshId || folding.has(n.id) ? 1 : pOf(n) >= 1 ? 1 : 0;
+  const pv = n.id === editingId || n.id === freshId || folding.has(n.id) ? 1 : isHidden(n) ? 0 : 1;
   el.style.setProperty('--p', pv);
   el.classList.toggle('zhide', pv <= 0);
   el.classList.toggle('folding', folding.has(n.id));
@@ -650,6 +651,10 @@ function renderNode(n, el) {
   } else if (jb) jb.remove();
 }
 function render() {
+  if (doc.shut) { // what was selected went into a collapsed section
+    if (selectedId && selectedId !== editingId && selectedId !== freshId && N(selectedId) && inShut(N(selectedId))) selectedId = null;
+    for (const m of multi) if (N(m) && inShut(N(m))) multi.delete(m);
+  }
   const live = new Set();
   for (const n of all()) {
     live.add(n.id);
@@ -714,7 +719,7 @@ function cull() {
     const n = N(id); if (!n) continue;
     const isGone = goneNow.has(id);
     if (pinnedNote(id)) { if (isGone) ungone(id); continue; }
-    if (pOf(n) < 1) { if (!isGone) swept = true; continue; } // folded: fades, then sweepGone takes it
+    if (isHidden(n)) { if (!isGone) swept = true; continue; } // folded: fades, then sweepGone takes it
     const z = size(id), on = n.x < x1 && n.x + z.w > x0 && n.y < y1 && n.y + z.h > y0;
     if (on) { if (isGone) ungone(id); } else if (!isGone) gone(id);
   }
@@ -734,7 +739,7 @@ function sizeUp(ids) {
     const n = N(id), el = els[id]; if (!n || !el) continue;
     const inTree = isTree(n), key = sizeKey(n, inTree);
     if (unrolling.has(id)) continue; // its description is still opening: the size taken before that stands
-    if (sizedAt[id] === key && sizedText[id] === textKey(n)) continue;
+    if (sizeCache[id] && sizedAt[id] === key && sizedText[id] === textKey(n)) continue;
     const old = sizeCache[id], was = sizedAt[id], sc = scaleNow[id] || 1;
     // everything in a note is sized in em, so a known size at another zoom scales with the note's scale
     if (old && was && sizedText[id] === textKey(n) && was.slice(was.indexOf('|')) === key.slice(key.indexOf('|')) && goneNow.has(id) && measuredScale[id]) {
@@ -763,7 +768,7 @@ function measure() {
   for (const id in els) {
     const n = N(id);
     if (goneNow.has(id) || unrolling.has(id)) continue; // off the page: sizeUp answers for it
-    if (n && !pinnedNote(id) && pOf(n) <= 0 && els[id].classList.contains('zhide')) continue; // folded away, fading
+    if (n && !pinnedNote(id) && (pOf(n) <= 0 || inShut(n)) && els[id].classList.contains('zhide')) continue; // folded away, fading
     todo.push(id);
     els[id].style.width = n && tree.has(id) ? treeWidth(n) : '';
   }
@@ -790,6 +795,7 @@ function canonNodes() {
   return out;
 }
 function fromCanon() {
+  sizeUp(roots().map(r => r.id)); // also the ones that are off the page: their place depends on their size
   for (const n of all()) { const o = freeOff(n); if (!o) continue; n.x -= o.x; n.y -= o.y; if (els[n.id]) { els[n.id].style.left = n.x + 'px'; els[n.id].style.top = n.y + 'px'; } }
   if (spreadRaw) { spreadRaw = false; for (const r of roots()) spreadAt[r.id] = { x: 0, y: 0 }; if (scaleK < 1) settleLayout(); }
   drawEdges();
@@ -809,6 +815,12 @@ const boxMove = (b, x, y) => ({ x0: b.x0 + x, x1: b.x1 + x, y0: b.y0 + y, y1: b.
 function frameBox(b, sec, m) {
   const q = sec.pad || { l: 0, t: 0, r: 0, b: 0 };
   return { x0: b.x0 - SEC_PAD * m - q.l, x1: b.x1 + SEC_PAD * m + q.r, y0: b.y0 - SEC_TOP * m - q.t, y1: b.y1 + SEC_PAD * m + q.b };
+}
+// a collapsed section takes only the room of its title
+function shutBox(b, sec, m) {
+  if (!isShut(sec.id)) return b;
+  const z = shutSize[sec.id] || SHUT_SIZE;
+  return { x0: b.x0, y0: b.y0, x1: b.x0 + z.w * m, y1: b.y0 + z.h * m };
 }
 // Moves boxes apart. Each item has its box at 100% (b0) and now (b1); returns how far each goes.
 // Two boxes stay apart along the side that separates them best at 100%. That gives every axis a fixed order, so one sweep
@@ -856,7 +868,7 @@ function spreadShifts(bodies, k) {
     solve(g);
     at(sec.parent && SEC(sec.parent) && !secInside(sec.parent, id) ? sec.parent : null).items.push({
       sec: true, roots: g.items.flatMap(i => i.roots),
-      b0: frameBox(g.items.map(i => i.b0).reduce(boxUnion), sec, 1), b1: frameBox(g.items.map(i => i.b1).reduce(boxUnion), sec, m),
+      b0: shutBox(frameBox(g.items.map(i => i.b0).reduce(boxUnion), sec, 1), sec, 1), b1: shutBox(frameBox(g.items.map(i => i.b1).reduce(boxUnion), sec, m), sec, m),
     });
   }
   solve(groups.get(null));
@@ -878,7 +890,7 @@ function framesAt(pos) {
   const add = (id, b) => { boxes[id] = boxes[id] ? boxUnion(boxes[id], b) : b; };
   for (const n of all()) { const es = effSec(n), v = es && shownAs(n), p = v && pos[v.id]; if (p) { const z = size(v.id); add(es, { x0: p.x, y0: p.y, x1: p.x + z.w + badgeRoom(v), y1: p.y + z.h }); } }
   for (const sec of allSections().sort((a, b) => secDepth(b) - secDepth(a))) {
-    out[sec.id] = boxes[sec.id] ? frameBox(boxes[sec.id], sec, m) : { x0: sec.x, y0: sec.y, x1: sec.x + sec.w, y1: sec.y + sec.h };
+    out[sec.id] = shutBox(boxes[sec.id] ? frameBox(boxes[sec.id], sec, m) : { x0: sec.x, y0: sec.y, x1: sec.x + sec.w, y1: sec.y + sec.h }, sec, m);
     if (sec.parent && SEC(sec.parent)) add(sec.parent, out[sec.id]);
   }
   return out;
@@ -906,7 +918,7 @@ function drawEdges() {
   for (const k in els) if (!goneNow.has(k)) els[k].classList.toggle('dim', !!keep && !keep.has(k));
   let html = '';
   for (const n of all()) {
-    if (!n.parentId || !N(n.parentId) || isHidden(n)) continue;
+    if (!n.parentId || !N(n.parentId) || isHidden(n) || inShut(N(n.parentId))) continue;
     const p = N(n.parentId);
     const c = colorOf(n);
     const hl = selectedId && (selectedId === n.id || selectedId === p.id);
@@ -1045,6 +1057,7 @@ function focusSection(sid) {
 let jumpHistory = [];
 function focusNote(id, fromId) {
   const n = N(id); if (!n) return;
+  openAround(id);
   clearFocus();
   if (editingId) commitEdit();
   const d = depthOf(n);
@@ -1155,6 +1168,7 @@ function setMulti(ids) {
   for (const k in els) els[k].classList.toggle('msel', multi.has(k));
 }
 function select(id) {
+  if (id && N(id)) openAround(id);
   if (id !== selectedId && modLive.size) queueMicrotask(() => modEmit('select', id));
   if (multi.size && !(id && multi.has(id))) setMulti([]);
   if (editingId && editingId !== id) commitEdit();
@@ -1218,7 +1232,7 @@ function paintRootMarkers() {
     const vr = { left: v0.left, right: v0.right, top, bottom: v0.bottom, width: v0.width, height: v0.bottom - top };
     const cx = vr.left + vr.width / 2, cy = vr.top + vr.height / 2;
     for (const r of roots()) {
-      if (!els[r.id]) continue;
+      if (!els[r.id] || inShut(r)) continue;
       const z = size(r.id), a = toScreen(r.x, r.y), b = toScreen(r.x + z.w, r.y + z.h);
       if (b.x > vr.left && a.x < vr.right && b.y > vr.top && a.y < vr.bottom) continue; // on screen
       const tx = (a.x + b.x) / 2, ty = (a.y + b.y) / 2, dx = tx - cx, dy = ty - cy;
@@ -1708,6 +1722,7 @@ function setColor(id, c) { const n = N(id); if (!n || (colorKey(n) || 'none') ==
 // zoom in on a note just enough to show its children, centred on its branch
 function zoomToBranch(id, instant) {
   const n = N(id); if (!n) return;
+  openAround(id);
   clearFocus();
   const ids = [id, ...descendants(id).filter(d => depthOf(N(d)) <= depthOf(n) + 1)];
   forcedDepth = Math.max(maxDepth(), depthOf(n) + 1);
@@ -2055,6 +2070,7 @@ function layoutTargets(onlyId) {
   }
   rs.sort((a, b) => base[a.id].y - base[b.id].y || base[a.id].x - base[b.id].x);
   const boxes = [], frees = [], members = {};
+  const away = id => inShut(N(id)), allAway = r => (members[r.id] || [r.id]).every(away); // in a collapsed section: nothing outside makes way for it
   shown.length = 0;
   for (const r of rs) {
     const at = base[r.id], from = shown.length;
@@ -2065,6 +2081,7 @@ function layoutTargets(onlyId) {
     place(r.id, rx, top);
     members[r.id] = shown.slice(from);
     if (zoomedOut) { untangle(r.id); continue; } // makes way below, for as long as it is zoomed out
+    if (allAway(r)) continue;
     const box = subBox(r.id), y0 = box.y0; // whole tree as drawn, including groups a section pulled away
     box.y1 += ext[r.id] || 0; // and the open description hanging below it
     clearOf(boxes, box);
@@ -2074,8 +2091,8 @@ function layoutTargets(onlyId) {
   if (!zoomedOut) {
     if (alignWho) { const who = alignWho; alignWho = null; alignLinked(pos, who); }
     const rect = id => { const p = pos[id], s = size(id); return { x0: p.x, x1: p.x + s.w, y0: p.y, y1: p.y + s.h }; };
-    const obst = shown.map(rect);
-    for (const r of frees) { const p = pos[r.id]; p.home = p.y; p.y += makeWay(obst, rect(r.id), r.push || 0); }
+    const obst = shown.filter(id => !away(id)).map(rect);
+    for (const r of frees) { const p = pos[r.id]; p.home = p.y; if (!away(r.id)) p.y += makeWay(obst, rect(r.id), r.push || 0); }
     for (const r of rs) { pos[r.id].sx = 0; pos[r.id].sy = 0; }
   } else if (held || spreadRaw) {
     for (const r of rs) { const a = spreadAt[r.id] || { x: 0, y: 0 }; for (const id of members[r.id] || [r.id]) { pos[id].x += a.x; pos[id].y += a.y; } pos[r.id].sx = a.x; pos[r.id].sy = a.y; }
@@ -2101,12 +2118,12 @@ function layoutTargets(onlyId) {
     // the shift of every root for the places off0 gives them
     const solve = open => {
       const bodies = {}, obst = [], trees = [], made = {};
-      for (const r of rs) if (members[r.id]) { // trees that would lie over each other make way as they do at 100%
+      for (const r of rs) if (allAway(r)) made[r.id] = 0; else if (members[r.id]) { // trees that would lie over each other make way as they do at 100%
         const o = off0[r.id], b = boxMove(own[r.id].rects.reduce(boxUnion), o.x, o.y), y0 = b.y0;
         clearOf(trees, b, 0, 0); trees.push(b); made[r.id] = b.y0 - y0;
         for (const q of own[r.id].rects) obst.push(boxMove(q, o.x, o.y + made[r.id]));
       }
-      for (const r of frees) { const o = off0[r.id]; made[r.id] = makeWay(obst, boxMove(own[r.id].rects[0], o.x, o.y), 0); }
+      for (const r of frees) if (!allAway(r)) { const o = off0[r.id]; made[r.id] = makeWay(obst, boxMove(own[r.id].rects[0], o.x, o.y), 0); }
       for (const r of rs) { const o = off0[r.id], w = own[r.id]; bodies[r.id] = { b0: boxMove(w.b0, o.x, o.y + made[r.id]), b1: boxMove(w.b1, o.x, o.y + made[r.id]) }; if (open === r.id) bodies[r.id].b1.y1 += ext[r.id]; }
       const sh = spreadShifts(bodies, scaleK);
       for (const id in sh) sh[id].y += made[id];
@@ -2272,6 +2289,60 @@ const SEC = id => doc.sections && doc.sections[id];
 const allSections = () => Object.values(doc.sections || {});
 const noteDragging = () => !!dragState && (dragState.type === 'move' || dragState.type === 'link');
 
+/* ---- collapsed sections: just the frame around the title. What is inside keeps its place, unseen, so expanding
+   brings it back as it was. Kept per person in the file (doc.shut), like folded notes, never sent by live sync ---- */
+const isShut = id => !!(doc.shut && doc.shut.includes(id) && SEC(id));
+const secAway = sec => { if (doc.shut) for (let p = sec, g = 0; p && p.parent && SEC(p.parent) && g++ < 20; p = SEC(p.parent)) if (isShut(p.parent)) return true; return false; }; // inside a collapsed one
+const inShut = n => { if (!doc.shut) return false; const es = effSec(n); return !!es && (isShut(es) || secAway(SEC(es))); };
+const SHUT_SIZE = { w: 150, h: 44 };
+const shutSize = {};               // id -> size of the collapsed frame at 100%
+const fullSize = new WeakMap();    // collapsed section -> the size it has expanded (sec.w, sec.h are what shows)
+const canonSections = () => (doc.shut ? Object.fromEntries(Object.entries(doc.sections || {}).map(([id, s]) => [id, fullSize.has(s) ? { ...s, ...fullSize.get(s) } : s])) : doc.sections || {});
+function toggleSection(id) {
+  const sec = SEC(id); if (!sec) return;
+  if (editingId) commitEdit();
+  if (editingSection) finishSectionLabel(true);
+  const on = !isShut(id);
+  if (selectedLink) { selectedLink = null; linkBar.hidden = true; }
+  doc.shut = (doc.shut || []).filter(s => s !== id && SEC(s));
+  if (on) doc.shut.push(id);
+  else if (fullSize.has(sec)) { Object.assign(sec, fullSize.get(sec)); fullSize.delete(sec); }
+  if (!doc.shut.length) delete doc.shut;
+  if (on && focusId && N(focusId) && inShut(N(focusId))) clearFocus();
+  const el = secEls[id];
+  if (el) { el.classList.add('turning'); clearTimeout(el.turn); el.turn = setTimeout(() => el.classList.remove('turning'), 220); }
+  render(); relayout(); scheduleSave();
+}
+// something is about to show this note: expand the collapsed sections it is in
+function openAround(id) {
+  for (let g = 0; g < 20 && inShut(N(id)); g++) { let s = SEC(effSec(N(id))); while (s && !isShut(s.id)) s = SEC(s.parent); if (!s) return; toggleSection(s.id); }
+}
+// dropped into a collapsed section: under what it already holds, so nothing lies on top of anything when it expands
+function tuckInto(sid, ids) {
+  const sec = SEC(sid); if (!sec || !isShut(sid) || !ids.length) return;
+  const m = Math.max(1, 1 / view().k), mine = new Set(ids), full = fullSize.get(sec), q = sec.pad || { b: 0, l: 0 };
+  const holds = all().some(n => { const e = effSec(n); return !mine.has(n.id) && e && (e === sid || secInside(e, sid)); });
+  const y = holds && full ? sec.y + full.h - SEC_PAD * m - q.b + 24 * m : sec.y + SEC_TOP * m, x = sec.x + SEC_PAD * m + q.l;
+  const dx = x - Math.min(...ids.map(i => N(i).x)), dy = y - Math.min(...ids.map(i => N(i).y));
+  for (const i of ids) { N(i).x += dx; N(i).y += dy; delete N(i).push; }
+}
+// the collapsed frame fits its title
+function sizeShut() {
+  if (!doc.shut) return;
+  const m = Math.max(1, 1 / view().k); let changed = false;
+  for (const id of doc.shut) {
+    const el = secEls[id]; if (!el || !SEC(id) || !el.classList.contains('shut') || el.classList.contains('away')) continue;
+    const t = el.firstChild, w = (t.offsetLeft + t.offsetWidth + 2 * el.clientLeft) / m + 9, h = (2 * t.offsetTop + t.offsetHeight + 2 * el.clientTop) / m, z = shutSize[id];
+    if (z && Math.abs(z.w - w) < 1 && Math.abs(z.h - h) < 1) continue;
+    shutSize[id] = { w, h }; changed = true;
+  }
+  if (changed) fitSections();
+}
+sectionsLayer.addEventListener('pointerdown', e => { if (e.target.closest('.sec-fold')) e.stopPropagation(); });
+sectionsLayer.addEventListener('dblclick', e => { if (e.target.closest('.sec-fold')) e.stopPropagation(); });
+sectionsLayer.addEventListener('click', e => { const b = e.target.closest('.sec-fold'); if (b) { e.stopPropagation(); toggleSection(b.parentNode.dataset.sid); } });
+sectionsLayer.addEventListener('input', () => { if (editingSection && isShut(editingSection)) sizeShut(); });
+
 function renderSections() {
   const live = new Set();
   // big sections first, so smaller ones nested inside stay on top and clickable
@@ -2283,11 +2354,13 @@ function renderSections() {
       el = document.createElement('div');
       el.className = 'section';
       el.dataset.sid = sec.id;
-      el.innerHTML = '<div class="sec-label" data-ph="Section"></div>' +
+      el.innerHTML = '<div class="sec-label" data-ph="Section"></div><button class="sec-fold" tabindex="-1"><svg viewBox="0 0 16 16"><path d="M4.5 6.500l3.500 3.500 3.500-3.500"/></svg></button>' +
         ['nw', 'ne', 'sw', 'se'].map(c => `<div class="sec-h ${c}" data-corner="${c}"></div>`).join('');
       secEls[sec.id] = el;
     }
     placeSection(sec);
+    el.classList.toggle('shut', isShut(sec.id)); el.classList.toggle('away', secAway(sec));
+    el.children[1].setAttribute('aria-label', isShut(sec.id) ? 'Expand section' : 'Collapse section');
     el.classList.toggle('selected', sec.id === selectedSection);
     const c = colorOf(sec);
     if (c) el.style.setProperty('--c', c); else el.style.removeProperty('--c');
@@ -2301,6 +2374,7 @@ function renderSections() {
   const order = list.map(s => secEls[s.id]), now = [...sectionsLayer.children].filter(c => c !== draftEl);
   if (order.length !== now.length || order.some((el, i) => el !== now[i])) for (const el of order) sectionsLayer.appendChild(el);
   if (draftEl) sectionsLayer.appendChild(draftEl);
+  sizeShut();
   updateSectionToolbar();
 }
 function placeSection(sec) {
@@ -2444,7 +2518,7 @@ const secInside = (id, anc) => { let p = SEC(id), g = 0; while (p && p.parent &&
 function sectionAt(x, y, except) {
   let best = null;
   for (const sec of allSections()) {
-    if (sec.id === except) continue;
+    if (sec.id === except || secAway(sec)) continue;
     if (x >= sec.x && x <= sec.x + sec.w && y >= sec.y && y <= sec.y + sec.h && (!best || sec.w * sec.h < best.w * best.h)) best = sec;
   }
   return best ? best.id : null;
@@ -2456,7 +2530,7 @@ function dropSection(n, pt, was) {
   if (at) return mid && secInside(mid, at) ? mid : at;
   if (mid) return mid;
   const z = size(n.id);
-  const under = allSections().filter(s => { const x = s.x + s.w / 2, y = s.y + s.h / 2; return s.id !== was && !(was && secInside(was, s.id)) && x >= n.x && x <= n.x + z.w && y >= n.y && y <= n.y + z.h; });
+  const under = allSections().filter(s => { if (secAway(s)) return false; const x = s.x + s.w / 2, y = s.y + s.h / 2; return s.id !== was && !(was && secInside(was, s.id)) && x >= n.x && x <= n.x + z.w && y >= n.y && y <= n.y + z.h; });
   return under.length ? under.reduce((a, b) => (b.w * b.h < a.w * a.h ? b : a)).id : null;
 }
 const noteCentre = n => { const z = size(n.id); return { x: n.x + z.w / 2, y: n.y + z.h / 2 }; };
@@ -2464,11 +2538,12 @@ const noteCentre = n => { const z = size(n.id); return { x: n.x + z.w / 2, y: n.
 function claimArea(sec) {
   const r = sec, inR = (x, y) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
   for (const o of allSections()) {
-    if (o.id === sec.id || secInside(sec.id, o.id)) continue;
+    if (o.id === sec.id || secInside(sec.id, o.id) || secAway(o)) continue;
     if (inR(o.x, o.y) && inR(o.x + o.w, o.y + o.h) && o.w * o.h < r.w * r.h) { if (!o.parent || !SEC(o.parent) || o.parent === sec.parent) o.parent = sec.id; }
     else if (o.parent === sec.id) o.parent = sec.parent || null;
   }
   for (const n of all()) {
+    if (inShut(n)) continue; // goes with its collapsed section
     const c = noteCentre(n);
     const e = effSec(n), mine = e === sec.id || (e && secInside(e, sec.id));
     if (inR(c.x, c.y)) { if (!mine) n.section = sec.id; }
@@ -2476,7 +2551,7 @@ function claimArea(sec) {
   }
 }
 // a hidden note is folded into its nearest visible ancestor: the frame wraps that instead
-function shownAs(n) { let m = n, g = 0; while (m && isHidden(m) && m.parentId && g++ < 60) m = N(m.parentId); return m && !isHidden(m) ? m : null; }
+function shownAs(n) { let m = n, g = 0; while (m && foldedAway(m) && m.parentId && g++ < 60) m = N(m.parentId); return m && !foldedAway(m) ? m : null; }
 const SEC_PAD = 22, SEC_TOP = 44;
 let fitting = false;
 function fitSections() {
@@ -2499,6 +2574,8 @@ function fitSections() {
       (boxes[es] = boxes[es] || []).push({ x0: v.x, y0: v.y, x1: v.x + z.w + fold, y1: v.y + z.h });
     }
     for (const sec of list.sort((a, b) => secDepth(b) - secDepth(a))) { // innermost first
+      const shut = isShut(sec.id), z = shut && (shutSize[sec.id] || SHUT_SIZE);
+      if (shut && !fullSize.has(sec)) fullSize.set(sec, { w: sec.w, h: sec.h });
       if (moving && !moving.has(sec.id)) continue;
       if (frozen && (dragState.type === 'move' || dragState.sid === sec.id)) { if (sec.parent && SEC(sec.parent)) (boxes[sec.parent] = boxes[sec.parent] || []).push({ x0: sec.x, y0: sec.y, x1: sec.x + sec.w, y1: sec.y + sec.h }); continue; }
       const b = boxes[sec.id];
@@ -2512,11 +2589,12 @@ function fitSections() {
           if (q.l || q.t || q.r || q.b) sec.pad = q; else delete sec.pad;
         }
         if (sec.pad) { const q = sec.pad; nx -= q.l; ny -= q.t; nw += q.l + q.r; nh += q.t + q.b; }
+        if (shut) { fullSize.set(sec, { w: nw, h: nh }); nw = z.w * m; nh = z.h * m; }
         if (Math.abs(nx - sec.x) + Math.abs(ny - sec.y) + Math.abs(nw - sec.w) + Math.abs(nh - sec.h) > 0.5) {
           Object.assign(sec, { x: nx, y: ny, w: nw, h: nh });
           placeSection(sec);
         }
-      }
+      } else if (shut && Math.abs(z.w * m - sec.w) + Math.abs(z.h * m - sec.h) > 0.5) { sec.w = z.w * m; sec.h = z.h * m; placeSection(sec); }
       if (sec.parent && SEC(sec.parent) && !(moving && sec.id === dragState.sid)) (boxes[sec.parent] = boxes[sec.parent] || []).push({ x0: sec.x, y0: sec.y, x1: sec.x + sec.w, y1: sec.y + sec.h });
     }
   } finally { fitting = false; }
@@ -2788,7 +2866,7 @@ function endDrag(e) {
         const me = SEC(d.sid), pw = toWorld(e.clientX, e.clientY), cx = pw.x, cy = pw.y; // where the pointer lets go
         let best = null;
         for (const o of allSections()) {
-          if (d.secs.includes(o.id) || o.w * o.h <= me.w * me.h) continue;
+          if (d.secs.includes(o.id) || secAway(o) || o.w * o.h <= me.w * me.h) continue;
           if (cx >= o.x && cx <= o.x + o.w && cy >= o.y && cy <= o.y + o.h && (!best || o.w * o.h < best.w * best.h)) best = o;
         }
         me.parent = best ? best.id : null;
@@ -2813,6 +2891,9 @@ function endDrag(e) {
         if (n.parentId && N(n.parentId)) { if (!set.has(n.parentId) && !autoOn()) { addNudge(n, dx, dy); lastNudgeY[n.id] = nudgeOf(n).y; } }
         else { const t = into || dropSection(n, n.id === d.id ? pt : null, effSec(n)); if (t) n.section = t; else delete n.section; for (const c of descendants(n.id)) if (set.has(c) && N(c)) delete N(c).section; }
       }
+      const tucked = {};
+      for (const m of d.moving) { const s = N(m) && !isChild(N(m)) && effSec(N(m)); if (s && isShut(s)) (tucked[s] = tucked[s] || []).push(m); }
+      for (const s in tucked) tuckInto(s, tucked[s]);
       markDropped(d.moving);
       if (autoOn()) alignWho = new Set(d.moving);
       render(); relayout(); scheduleSave(); updateToolbar();
@@ -2852,6 +2933,7 @@ function endDrag(e) {
         if (n.x < p.x + ps.w) for (const m of d.moving) { N(m).x += ox; N(m).y += oy; }
         toast('Attached under “' + (p.text || 'note').split('\n')[0].slice(0, 30) + '”', 'Undo', undo);
       }
+      if (mn && !d.drop && (hold || !isChild(mn))) tuckInto(effSec(mn), d.moving.filter(m => N(m)));
       markDropped(d.moving);
       if (hold) holdPlace(mn);
       if (autoOn()) alignWho = new Set(d.moving);
@@ -3009,19 +3091,19 @@ nodesLayer.addEventListener('focusout', e => {
 
 function navigate(dir) {
   const n = selectedId && N(selectedId);
-  if (!n) { const r = roots()[0]; if (r) { select(r.id); ensureVisible(r.id); } return; }
+  if (!n) { const r = roots().find(o => !inShut(o)); if (r) { select(r.id); ensureVisible(r.id); } return; }
   let next = null;
   if (dir === 'left') next = n.parentId;
   else if (dir === 'right') {
     if (childrenOf(n.id).length && kidsHidden(n)) zoomToBranch(n.id);
-    const kids = childrenOf(n.id); if (kids.length) next = kids[Math.floor((kids.length - 1) / 2)].id;
+    const kids = childrenOf(n.id).filter(o => !inShut(o)); if (kids.length) next = kids[Math.floor((kids.length - 1) / 2)].id;
   } else {
-    const sibs = n.parentId ? childrenOf(n.parentId) : roots().sort((a, b) => a.y - b.y);
+    const sibs = (n.parentId ? childrenOf(n.parentId) : roots().sort((a, b) => a.y - b.y)).filter(o => !inShut(o));
     const i = sibs.findIndex(s => s.id === n.id);
     const j = dir === 'up' ? i - 1 : i + 1;
     if (sibs[j]) next = sibs[j].id;
   }
-  if (next && N(next)) {
+  if (next && N(next) && !inShut(N(next))) {
     select(next);
     if (isHidden(N(next))) zoomToBranch(N(next).parentId); else ensureVisible(next);
   }
