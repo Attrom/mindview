@@ -404,7 +404,8 @@ function classOf(n, hasKids) {
   const inTree = (n.parentId && N(n.parentId)) || hasKids;
   return inTree ? treeClass(depthOf(n), rootOf(n).size) : n.size;
 }
-function computeScales(k) {
+const CHIP = 0.55; // a note too small to read shrinks to a small chip
+function computeScales(k, chips) {
   const kids = {};
   for (const n of all()) { const pid = n.parentId && N(n.parentId) ? n.parentId : '_'; (kids[pid] = kids[pid] || []).push(n); }
   const out = {};
@@ -414,18 +415,21 @@ function computeScales(k) {
     const cls = inTree ? treeClass(d, rs) : n.size;
     let font = (inTree ? TREE_PX(d, rs) : BASE_PX[cls]) * grow(cls);
     if (parentFont) font = Math.max(Math.min(font, parentFont * CHILD_RATIO), Math.min(MIN_FONT, parentFont * CHILD_RATIO));
-    out[n.id] = font / BASE_PX[cls];
+    const chip = font * k < READ_PX * 0.9 && n.id !== editingId && n.id !== freshId;
+    if (chip && chips) chips.add(n.id);
+    out[n.id] = font / BASE_PX[cls] * (chip ? CHIP : 1);
     if (d < 60) for (const c of kids[n.id] || []) visit(c, font, d + 1, rs);
   };
   for (const r of kids['_'] || []) visit(r, 0, 0, r.size);
   return out;
 }
-const scaleNow = {};
+const scaleNow = {}, chipNow = new Set();
 // set each note's size for zoom k; returns ids whose size changed noticeably
 let scaleK = 1; // the zoom the notes are sized for now
 function applyScales(k, exact) {
   scaleK = k;
-  const changed = [], sc = computeScales(k);
+  chipNow.clear();
+  const changed = [], sc = computeScales(k, chipNow);
   for (const id in sc) {
     const el = els[id]; if (!el) continue;
     const old = scaleNow[id];
@@ -436,15 +440,9 @@ function applyScales(k, exact) {
   paintText();
   return changed;
 }
-// too small to read: keep the box, hide the words
+// too small to read: the words go
 function paintText() {
-  const k = view().k;
-  for (const id in els) {
-    if (goneNow.has(id)) continue;
-    const el = els[id], cls = el.classList.contains('lg') ? 'lg' : el.classList.contains('md') ? 'md' : 'sm';
-    const px = (scaleNow[id] || 1) * BASE_PX[cls] * k;
-    el.classList.toggle('notext', id !== editingId && id !== freshId && px < READ_PX * 0.9);
-  }
+  for (const id in els) if (!goneNow.has(id)) els[id].classList.toggle('notext', chipNow.has(id));
 }
 function paintLevels() {
   for (const n of all()) {
@@ -825,42 +823,95 @@ function shutBox(b, sec, m) {
 // Moves boxes apart. Each item has its box at 100% (b0) and now (b1); returns how far each goes.
 // Two boxes stay apart along the side that separates them best at 100%. That gives every axis a fixed order, so one sweep
 // that only pushes forward and one that only pushes back each clear every overlap, and so does the middle of the two.
-function pushApart(items, k) {
+// links: arrows between items. Notes in line with each other move as one along that axis, so a straight arrow stays straight;
+// an arrow keeps room to be drawn, and one that turns a corner beside other notes keeps its proportions, so it stays clear of them.
+const ARROW_GAP = 30, IN_LINE = 24; // screen pixels an arrow keeps; how far off a joined note may be and still count as in line
+function pushApart(items, k, links) {
   const n = items.length, gap = NOTE_GAP / k, ramp = Math.min(1, (1 - k) / 0.15); // notes overlapping at 100% come apart gradually
-  const c0 = items.map(i => ({ x: (i.b0.x0 + i.b0.x1) / 2, y: (i.b0.y0 + i.b0.y1) / 2 }));
+  const c0 = items.map(i => ({ x: (i.b0.x0 + i.b0.x1) / 2, y: (i.b0.y0 + i.b0.y1) / 2 })), c1 = items.map(i => ({ x: (i.b1.x0 + i.b1.x1) / 2, y: (i.b1.y0 + i.b1.y1) / 2 }));
   const half = (b, ax) => (ax === 'x' ? b.x1 - b.x0 : b.y1 - b.y0) / 2;
   const h0 = { x: items.map(i => half(i.b0, 'x')), y: items.map(i => half(i.b0, 'y')) }, h1 = { x: items.map(i => half(i.b1, 'x')), y: items.map(i => half(i.b1, 'y')) };
-  const out = items.map(() => ({ x: 0, y: 0 }));
+  const apart = (i, j, ax) => Math.abs(c0[j][ax] - c0[i][ax]) / (h0[ax][i] + h0[ax][j]); // 1 and up: clear of each other along ax at 100%
+  const other = { x: 'y', y: 'x' }, out = items.map(() => ({ x: 0, y: 0 }));
+  // the least distance between two items, by pair
+  const asked = { x: new Map(), y: new Map() }, ask = (ax, i, j, d) => { const key = i < j ? i * n + j : j * n + i; asked[ax].set(key, Math.max(asked[ax].get(key) || 0, d)); };
+  const corners = [];
+  for (const { i, j, a, b } of links) {
+    const g0 = { x: Math.abs(c0[j].x - c0[i].x) - h0.x[i] - h0.x[j], y: Math.abs(c0[j].y - c0[i].y) - h0.y[i] - h0.y[j] };
+    for (const ax of ['x', 'y']) if (g0[ax] >= IN_LINE || (g0[ax] > 0 && g0[other[ax]] <= 0)) ask(ax, i, j, h1[ax][i] + h1[ax][j] + Math.min(g0[ax], ARROW_GAP / k));
+    const ax = g0.x >= IN_LINE || g0.x >= g0.y ? 'x' : 'y', ot = other[ax]; if (g0[ax] <= 0 || Math.abs(b[ot + '0'] - a[ot + '0']) <= IN_LINE) continue;
+    const [p, q] = c0[i][ax] < c0[j][ax] ? [i, j] : [j, i], from = c0[p][ax] - h0[ax][p], to = c0[q][ax] + h0[ax][q], lo = Math.min(a[ot + '0'], b[ot + '0']), hi = Math.max(a[ot + '0'], b[ot + '0']);
+    const beside = items.map((_, m) => m).filter(m => m !== p && m !== q && c0[m][ax] + h0[ax][m] > from && c0[m][ax] - h0[ax][m] < to && c0[m][ot] + h0[ot][m] > lo && c0[m][ot] - h0[ot][m] < hi);
+    if (!beside.length) continue;
+    const grown = Math.max(...[p, q, ...beside].map(m => h1[ax][m] / h0[ax][m])), keep = (u, v) => { const g = c0[v][ax] - h0[ax][v] - c0[u][ax] - h0[ax][u]; if (g > 0) ask(ax, u, v, h1[ax][u] + h1[ax][v] + g * grown); };
+    keep(p, q); for (const m of beside) { keep(p, m); keep(m, q); corners.push({ ax, grown, m, by: apart(p, m, ax) < 1 ? p : apart(m, q, ax) < 1 ? q : -1 }); }
+  }
+  // who moves as one: lines[ax][i] = its line, with where i sits on it (at)
+  const lines = {};
   for (const ax of ['x', 'y']) {
-    const ot = ax === 'x' ? 'y' : 'x', order = items.map((_, i) => i).sort((a, b) => c0[a][ax] - c0[b][ax] || a - b);
-    const start = items.map((it, i) => (it.sec ? c0[i][ax] : ax === 'x' ? (it.b1.x0 + it.b1.x1) / 2 : (it.b1.y0 + it.b1.y1) / 2));
-    const fwd = start.slice(), back = start.slice(), pairs = [];
-    for (let p = 0; p < n; p++) for (let q = p + 1; q < n; q++) {
-      const i = order[p], j = order[q], w0 = h0[ax][i] + h0[ax][j], w1 = h1[ax][i] + h1[ax][j];
-      const d = c0[j][ax] - c0[i][ax], od = Math.abs(c0[j][ot] - c0[i][ot]), t = d / w0, to = od / (h0[ot][i] + h0[ot][j]);
-      if (t < to || (t === to && ax === 'x')) continue; // the other side separates them better
-      const g0 = d - w0, side = items[i].sec && items[j].sec && to < 1;
-      const g = side ? Math.max(g0, 0) : Math.min(gap, Math.max(g0, 0) + gap * ramp);
-      const need = g + (t >= 1 ? w1 : w1 * (t + (1 - t) * ramp));
-      if (fwd[i] + need > fwd[j]) fwd[j] = fwd[i] + need;
-      pairs.push(i, j, need);
+    const ot = other[ax], line = lines[ax] = items.map((_, i) => ({ of: [i] })), at = items.map(() => 0);
+    const join = (i, j, d) => { // j ends up d further along ax than i
+      const A = line[i], B = line[j]; if (A === B) return;
+      for (const p of A.of) for (const q of B.of) if (apart(p, q, ot) < 1 || (lines.x !== line && lines.x[p] === lines.x[q])) return; // those two need this axis to stay clear of each other
+      const by = at[i] + d - at[j]; for (const q of B.of) { at[q] += by; line[q] = A; A.of.push(q); }
+    };
+    for (const L of links) { const d = L.b[ax + '0'] - L.a[ax + '0']; if (Math.abs(d) <= IN_LINE) join(L.i, L.j, d + L.a[ax + '1'] - L.b[ax + '1']); }
+    for (const c of corners) if (c.ax === ax && c.by >= 0 && !items[c.m].sec && !items[c.by].sec) join(c.by, c.m, (c0[c.m][ax] - c0[c.by][ax]) * c.grown); // above or below an end of a line that turns there
+    const byPlace = items.map((_, i) => i).filter(i => !items[i].sec).sort((a, b) => c0[a][ax] - c0[b][ax]); // and notes lined up without an arrow
+    for (let p = 1; p < n && p < byPlace.length; p++) { const i = byPlace[p - 1], j = byPlace[p], d = c0[j][ax] - c0[i][ax]; if (d <= 2) join(i, j, d); }
+    line.at = at;
+  }
+  for (const ax of ['x', 'y']) {
+    const ot = other[ax], line = lines[ax], at = line.at;
+    const pairs = [];
+    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+      if (line[i] === line[j]) continue; // the other side keeps them apart
+      const w0 = h0[ax][i] + h0[ax][j], w1 = h1[ax][i] + h1[ax][j], dd = c0[j][ax] - c0[i][ax], d = Math.abs(dd), t = d / w0, to = apart(i, j, ot), extra = asked[ax].get(i * n + j);
+      let need = extra || 0;
+      if (lines[ot][i] === lines[ot][j] || t > to || (t === to && ax === 'y')) { // this side separates them best
+        const g0 = d - w0, facing = items[i].sec && items[j].sec && to < 1;
+        const g = facing ? Math.max(g0, 0) : Math.min(gap, Math.max(g0, 0) + gap * ramp);
+        need = Math.max(need, g + (t >= 1 ? w1 : w1 * (t + (1 - t) * ramp)));
+      } else if (!extra) continue;
+      if (dd >= 0) pairs.push([i, j, need]); else pairs.push([j, i, need]);
     }
-    // the same pairs from the far end: every pair of a later note comes before those of an earlier one
-    const byLater = new Map();
-    for (let p = 0; p < pairs.length; p += 3) { const l = byLater.get(pairs[p + 1]); if (l) l.push(p); else byLater.set(pairs[p + 1], [p]); }
-    for (let q = n - 1; q > 0; q--) for (const p of byLater.get(order[q]) || NONE) { const i = pairs[p], j = pairs[p + 1]; if (back[j] - pairs[p + 2] < back[i]) back[i] = back[j] - pairs[p + 2]; }
-    items.forEach((it, i) => { out[i][ax] = (fwd[i] + back[i]) / 2 - (ax === 'x' ? it.b1.x0 + it.b1.x1 : it.b1.y0 + it.b1.y1) / 2; });
+    // the lines in order along the axis. Two lines that would each have to come first can't both stay whole: the longest is let go
+    let order;
+    for (;;) {
+      const next = new Map(), wait = new Map(); for (const l of line) { next.set(l, new Set()); wait.set(l, 0); }
+      for (const [i, j] of pairs) if (line[i] !== line[j] && !next.get(line[i]).has(line[j])) { next.get(line[i]).add(line[j]); wait.set(line[j], wait.get(line[j]) + 1); }
+      order = [...wait.keys()].filter(l => !wait.get(l));
+      for (let p = 0; p < order.length; p++) for (const l of next.get(order[p])) { wait.set(l, wait.get(l) - 1); if (!wait.get(l)) order.push(l); }
+      if (order.length === wait.size) break;
+      const stuck = [...wait.keys()].filter(l => wait.get(l) > 0 && l.of.length > 1).reduce((a, b) => (b.of.length > a.of.length ? b : a));
+      for (const i of stuck.of) { line[i] = { of: [i] }; at[i] = 0; }
+      for (const i of stuck.of) for (const j of stuck.of) if (i < j) { const dd = c0[j][ax] - c0[i][ax], g0 = Math.abs(dd) - h0[ax][i] - h0[ax][j]; if (g0 >= 0 && apart(i, j, ax) > apart(i, j, ot)) pairs.push([dd >= 0 ? i : j, dd >= 0 ? j : i, h1[ax][i] + h1[ax][j] + Math.min(g0, gap)]); }
+    }
+    const rank = new Map(order.map((l, p) => [l, p])), fwd = new Map(), back = new Map();
+    for (const l of order) { const v = l.of.reduce((t, i) => t + (items[i].sec ? c0 : c1)[i][ax] - at[i], 0) / l.of.length; fwd.set(l, v); back.set(l, v); }
+    pairs.sort((a, b) => rank.get(line[a[0]]) - rank.get(line[b[0]]));
+    for (const [i, j, need] of pairs) { const v = fwd.get(line[i]) + at[i] + need - at[j]; if (v > fwd.get(line[j])) fwd.set(line[j], v); }
+    pairs.sort((a, b) => rank.get(line[b[1]]) - rank.get(line[a[1]]));
+    for (const [i, j, need] of pairs) { const v = back.get(line[j]) + at[j] - need - at[i]; if (v < back.get(line[i])) back.set(line[i], v); }
+    items.forEach((it, i) => { out[i][ax] = (fwd.get(line[i]) + back.get(line[i])) / 2 + at[i] - c1[i][ax]; });
   }
   return out;
 }
-// bodies: root id -> {b0, b1} where it sits at 100%. Returns root id -> shift.
-function spreadShifts(bodies, k) {
+// bodies: root id -> {b0, b1} where it sits at 100%. arrows: the two notes each joins. Returns root id -> shift.
+function spreadShifts(bodies, k, arrows) {
   const m = 1 / k, shift = {}, groups = new Map();
   const at = id => { let g = groups.get(id); if (!g) { groups.set(id, g = { items: [], roots: [] }); if (id) { const sec = SEC(id); at(sec.parent && SEC(sec.parent) && !secInside(sec.parent, id) ? sec.parent : null); } } return g; };
   at(null);
   for (const id in bodies) { const g = at(effSec(N(id)) || null); g.items.push({ ...bodies[id], roots: [id] }); shift[id] = { x: 0, y: 0 }; }
   const solve = g => {
-    const by = pushApart(g.items, k);
+    const where = new Map(); g.items.forEach((it, i) => { for (const r of it.roots) where.set(r, i); });
+    const links = [];
+    for (const [a, b] of arrows) {
+      const i = where.get(a.r), j = where.get(b.r); if (i === undefined || j === undefined || i === j) continue;
+      const end = (e, it) => ({ x0: e.x0, y0: e.y0, x1: e.x1 + shift[e.r].x - (it.b1.x0 + it.b1.x1) / 2, y1: e.y1 + shift[e.r].y - (it.b1.y0 + it.b1.y1) / 2 }); // now: from the middle of its box
+      links.push({ i, j, a: end(a, g.items[i]), b: end(b, g.items[j]) });
+    }
+    const by = pushApart(g.items, k, links);
     g.items.forEach((it, i) => { it.b1 = boxMove(it.b1, by[i].x, by[i].y); for (const r of it.roots) { shift[r].x += by[i].x; shift[r].y += by[i].y; } });
   };
   for (const id of [...groups.keys()].filter(Boolean).sort((a, b) => secDepth(SEC(b)) - secDepth(SEC(a)))) { // innermost first
@@ -2100,20 +2151,23 @@ function layoutTargets(onlyId) {
     const full = computeScales(1);
     // each free note and each tree, as a box now and as it would be at 100% (`rects`: the notes of a tree at 100%)
     const body = r => {
-      const p0 = pos[r.id], z0 = size(r.id), cx = p0.x + z0.w / 2, cy = p0.y + z0.h / 2, own = secOf(r) || null, rects = [];
+      const p0 = pos[r.id], z0 = size(r.id), cx = p0.x + z0.w / 2, cy = p0.y + z0.h / 2, own = secOf(r) || null, rects = [], mid = {};
       let b0 = null, b1 = null;
       for (const id of members[r.id] || [r.id]) {
         const p = pos[id], z = size(id), f = (scaleNow[id] || 1) / (full[id] || 1), badge = badgeRoom(N(id));
         const nx = cx + (p.x + z.w / 2 - cx) / f, ny = cy + (p.y + z.h / 2 - cy) / f, hw = z.w / f / 2, hh = z.h / f / 2;
         const framed = secOf(N(id)) && secOf(N(id)) !== own ? 1 : 0; // a section inside the tree has its frame around it
+        mid[id] = { r: r.id, x0: nx, y0: ny, x1: p.x + z.w / 2, y1: p.y + z.h / 2 }; // its centre at 100% and now
         rects.push({ x0: nx - hw, x1: nx + hw, y0: ny - hh, y1: ny + hh });
         const a0 = { x0: nx - hw - framed * SEC_PAD, x1: nx + hw + badge / f + framed * SEC_PAD, y0: ny - hh - framed * SEC_TOP, y1: ny + hh + framed * SEC_PAD };
-        const a1 = { x0: p.x - framed * SEC_PAD * secM, x1: p.x + z.w + badge + framed * SEC_PAD * secM, y0: p.y - framed * SEC_TOP * secM, y1: p.y + z.h + framed * SEC_PAD * secM };
+        const gw = chipNow.has(id) && !members[r.id] ? z.w * (1 / CHIP - 1) / 2 : 0, gh = gw && z.h * (1 / CHIP - 1) / 2; // a chip keeps the room of the note it was, so nothing jumps when it turns into one
+        const a1 = { x0: p.x - gw - framed * SEC_PAD * secM, x1: p.x + z.w + gw + badge + framed * SEC_PAD * secM, y0: p.y - gh - framed * SEC_TOP * secM, y1: p.y + z.h + gh + framed * SEC_PAD * secM };
         b0 = b0 ? boxUnion(b0, a0) : a0; b1 = b1 ? boxUnion(b1, a1) : a1;
       }
-      return { b0, b1, rects };
+      return { b0, b1, rects, mid };
     };
     const own = {}; for (const r of rs) own[r.id] = body(r);
+    const mids = Object.assign({}, ...rs.map(r => own[r.id].mid)), arrows = (doc.links || []).filter(L => L.kind === 'flow' && mids[L.a] && mids[L.b] && !isHidden(N(L.a)) && !isHidden(N(L.b)));
     const off0 = {}; for (const r of rs) off0[r.id] = { x: 0, y: 0 }; // how far a dropped note's place at 100% is from the first guess
     // the shift of every root for the places off0 gives them
     const solve = open => {
@@ -2125,7 +2179,8 @@ function layoutTargets(onlyId) {
       }
       for (const r of frees) if (!allAway(r)) { const o = off0[r.id]; made[r.id] = makeWay(obst, boxMove(own[r.id].rects[0], o.x, o.y), 0); }
       for (const r of rs) { const o = off0[r.id], w = own[r.id]; bodies[r.id] = { b0: boxMove(w.b0, o.x, o.y + made[r.id]), b1: boxMove(w.b1, o.x, o.y + made[r.id]) }; if (open === r.id) bodies[r.id].b1.y1 += ext[r.id]; }
-      const sh = spreadShifts(bodies, scaleK);
+      const end = id => { const q = mids[id], o = off0[q.r], dy = o.y + made[q.r]; return { r: q.r, x0: q.x0 + o.x, y0: q.y0 + dy, x1: q.x1 + o.x, y1: q.y1 + dy }; };
+      const sh = spreadShifts(bodies, scaleK, arrows.map(L => [end(L.a), end(L.b)]));
       for (const id in sh) sh[id].y += made[id];
       return sh;
     };
