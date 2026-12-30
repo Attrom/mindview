@@ -83,6 +83,7 @@ Usage:
 - `api.addMenuItem(label, fn, show)` an item in a note's right-click menu; `label` may be `note => text`; `show(note)` may hide it
 - `api.addElement(el)` add your own panel to the window
 - `api.on('open', doc => {})`, `api.on('render', () => {})`, `api.on('note', (el, note) => {})`, `api.on('body', (el, note) => {})` (the description panel's text block, when it shows a note), `api.on('select', id => {})`
+- `api.on('note', fn, { first: true })` (any event) runs before the other mods: for a mod that redraws a note's text, so that others can still dress it
 - `api.onCleanup(fn)` undo anything else you did; everything added through the toolkit is removed for you
 - `api.toast(text)`
 
@@ -93,9 +94,13 @@ Content (saved in the project under your mod's id, never mixed with the core fie
 The `'note'` event runs for every note each time the canvas is drawn, before notes are measured. Use it to dress the
 note's element from your data, and always clear what you set when the data is gone.
 
-The app itself: `api.app` gives `notes()`, `note(id)`, `children(id)`, `element(id)`, `select(id)`, `goTo(id)`,
+The app itself: `api.app` gives `notes()`, `note(id)`, `children(id)`, `element(id)`, `select(id)`, `goTo(id)`, `open(url)` (a web address or a mindview:// link),
 `focus(id)`, `edit(id)`, `render()`, `relayout()`, `checkpoint()` (undo point), `save()`, `doc`, `selected`.
 These reach into the core and may change between versions; `api.version` tells you the toolkit version.
+
+A title, description or cell on the page may hold several elements (list items, styled words), but its `textContent` is always
+exactly the note's text. Keep that true when you draw text: hide signs with the class `tx-x` instead of leaving them out, one
+`tx-l` element per line. See `markdown.js` and `text-style.js` (included with the app).
 
 ## Feel and practicality
 

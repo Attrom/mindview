@@ -591,6 +591,31 @@ function ensureVisible(id) {
 
 /* ---------------- rendering ---------------- */
 
+/* ---- lists: a line of a title or description that starts with "- " or "• " is drawn as a list item with a round bullet ----
+   The block's textContent always stays exactly the note's text: what is not shown is only hidden (.tx-x), and while the
+   text is being written the lines are plain text again (style.css). Mods that draw text themselves rely on this too. */
+const LIST_LINE = /^([ \t]*)([-•][ \t]+)(?=\S)/;
+function putText(el, text) {
+  el.textContent = text;
+  if (!/(^|\n)[ \t]*[-•][ \t]+\S/.test(text)) return;
+  const lines = text.split('\n'), out = document.createDocumentFragment(), span = (cls, t) => { const x = document.createElement('span'); x.className = cls; x.textContent = t; return x; };
+  let depths = []; // the indents of the list being drawn
+  lines.forEach((line, i) => {
+    const nl = i < lines.length - 1 ? '\n' : '', m = LIST_LINE.exec(line), row = span('tx-l', '');
+    if (m) {
+      const at = m[1].replace(/\t/g, '    ').length;
+      while (depths.length && depths[depths.length - 1] > at) depths.pop();
+      if (!depths.length || depths[depths.length - 1] < at) depths.push(at);
+      row.classList.add('tx-li'); row.style.setProperty('--d', depths.length - 1);
+      if (m[1]) row.appendChild(span('tx-x', m[1]));
+      const mark = span('tx-m', ''); mark.appendChild(span('tx-x', m[2])); row.appendChild(mark);
+      row.appendChild(document.createTextNode(line.slice(m[0].length) + nl));
+    } else { if (line.trim()) depths = []; row.textContent = line + nl; }
+    out.appendChild(row);
+  });
+  el.replaceChildren(out);
+}
+
 // everything one note shows: its classes, colour, place, text and badges
 function renderNode(n, el) {
   const kids = childrenOf(n.id);
@@ -610,7 +635,7 @@ function renderNode(n, el) {
   el.style.left = n.x + 'px';
   el.style.top = n.y + 'px';
   const t = el.firstChild;
-  if (n.id !== editingId && t.textContent !== n.text) t.textContent = n.text;
+  if (n.id !== editingId && t.textContent !== n.text) putText(t, n.text);
   let fold = el.querySelector('.fold');
   if (folded) {
     if (!fold) { fold = document.createElement('div'); fold.className = 'fold'; el.appendChild(fold); }
@@ -626,7 +651,7 @@ function renderNode(n, el) {
   const pinText = n.pin && n.body && n.body.trim() ? n.body : '', pinImgs = (n.pin && n.bodyImages) || [];
   if (pinText || pinImgs.length) { // pinned: the description stays open, as part of the note
     if (!pb) { pb = document.createElement('div'); pb.className = 'pin-body'; pb.innerHTML = '<div class="pb-imgs"></div><div class="pb-text"></div>'; el.insertBefore(pb, el.querySelector(':scope > .handle')); }
-    if (pb.lastChild.textContent !== pinText) pb.lastChild.textContent = pinText;
+    if (pb.lastChild.textContent !== pinText) putText(pb.lastChild, pinText);
     const key = pinImgs.join('|');
     if (pb.firstChild.dataset.k !== key) {
       pb.firstChild.dataset.k = key; pb.firstChild.textContent = '';
@@ -1336,7 +1361,7 @@ function positionToolbar() {
 /* ---- a note's body: longer text kept off the canvas, shown in a panel under the note while it's selected ---- */
 const bodyPanel = $('#note-body'), bodyText = $('#note-body .nb-text'), bodyImgsEl = $('#note-body .nb-imgs');
 // the description is an editable block (so mods can style parts of it); .value reads and writes its plain text
-Object.defineProperty(bodyText, 'value', { get() { return this.textContent; }, set(v) { this.textContent = v; } });
+Object.defineProperty(bodyText, 'value', { get() { return this.textContent; }, set(v) { putText(this, v); } });
 let bodyFor = null, bodyDirty = false;
 function showBody(n) {
   if (bodyFor !== n.id) {
@@ -1423,7 +1448,14 @@ bodyText.addEventListener('keydown', e => {
   if (e.key === 'Escape') { e.preventDefault(); bodyText.blur(); }
   if (e.key === 'Tab') { e.preventDefault(); const id = bodyFor; if (e.shiftKey && id && N(id)) { bodyText.blur(); startEditing(id, false); } } // Shift+Tab: back to the title
 });
-bodyText.addEventListener('blur', () => { bodyDirty = false; });
+bodyText.addEventListener('focus', positionBody);
+bodyText.addEventListener('blur', () => {
+  bodyDirty = false;
+  const n = bodyFor && N(bodyFor); if (!n || document.activeElement === bodyText) return; // the window lost focus, not the text
+  bodyText.value = bodyText.value; // written: drawn again, with its lists
+  if (modLive.size) modEmit('body', bodyText, n);
+  positionBody();
+});
 bodyPanel.addEventListener('pointerdown', e => e.stopPropagation());
 for (const t of ['dblclick', 'contextmenu']) bodyPanel.addEventListener(t, e => e.stopPropagation());
 
@@ -1530,7 +1562,9 @@ nodesLayer.addEventListener('input', e => {
 });
 nodesLayer.addEventListener('focusout', e => {
   const cell = inCell(e); if (!cell) return;
+  const id = cell.closest('.node').dataset.id;
   cell.contentEditable = 'false'; cellAt = null; getSelection().removeAllRanges();
+  if (modLive.size && N(id)) { modEmit('note', els[id], N(id)); measure(); drawEdges(); } // mods dress what was written
 });
 nodesLayer.addEventListener('keydown', e => {
   if (!inCell(e)) return;
@@ -1704,9 +1738,9 @@ bodyImgsEl.addEventListener('click', e => {
 
 let editStartedAt = 0;
 let pendingFocus = 0; // a click's branch focus waits briefly in case it turns into a double-click
-function openNoteLink(id) {
-  const n = N(id); if (!n || !n.url) return false;
-  const m = /^mindview:\/\/([^/]+)\/(.+)$/i.exec(n.url);
+function openNoteLink(id) { const n = N(id); return !!(n && n.url) && openLink(n.url); }
+function openLink(url) {
+  const m = /^mindview:\/\/([^/]+)\/(.+)$/i.exec(url);
   if (m) { // a shortcut to another note: bring it into focus (switching project if it lives in another one)
     const pid = decodeURIComponent(m[1]), nid = m[2];
     if (host && pid !== currentId) {
@@ -1716,8 +1750,8 @@ function openNoteLink(id) {
     if (N(nid)) { select(nid); focusBranch(nid); } else if (SEC(nid)) focusSection(nid); else toast('The linked note no longer exists');
     return true;
   }
-  if (!/^https?:\/\//i.test(n.url)) return false;
-  window.open(n.url, '_blank', 'noopener'); // the desktop app hands it to the default browser
+  if (!/^https?:\/\//i.test(url)) return false;
+  window.open(url, '_blank', 'noopener'); // the desktop app hands it to the default browser
   return true;
 }
 // enter edit mode with the caret where the pointer clicked
@@ -1749,11 +1783,12 @@ function finishEditing(save) {
   const el = els[id], n = N(id);
   editingId = null;
   if (el) {
-    const t = el.firstChild;
+    const t = el.firstChild, written = t.innerText; // read before the lists are drawn again
     t.contentEditable = 'false';
     el.classList.remove('editing');
+    if (n) t.textContent = ''; // drawn afresh
     if (n && save) {
-      const text = t.innerText.replace(/ /g, ' ').replace(/\n+$/, '').trim();
+      const text = written.replace(/ /g, ' ').replace(/\n+$/, '').trim();
       if (!text && freshId === id) {
         // empty brand new note: drop it quietly
         delete doc.nodes[id]; touch();
@@ -3290,6 +3325,30 @@ function copyText(t) {
 
 /* ---------------- text editing events ---------------- */
 
+// "- " at the start of a line becomes a round bullet, Enter goes on with the list, Enter on an empty item ends it.
+// Done as typing (execCommand), so Ctrl+Z takes it back step by step.
+const listBox = e => e.target.closest && e.target.closest('.node.editing > .text, #note-body .nb-text');
+function lineBefore(box) { // the text between the start of the line and the caret
+  const sel = getSelection(); if (!sel.rangeCount || !sel.isCollapsed || !box.contains(sel.anchorNode)) return null;
+  const r = document.createRange(); r.setStart(box, 0); r.setEnd(sel.anchorNode, sel.anchorOffset);
+  return r.toString().split('\n').pop();
+}
+function typeOver(count, text) { // replace the last characters before the caret
+  const sel = getSelection(); for (let i = 0; i < count; i++) sel.modify('extend', 'backward', 'character');
+  if (text) document.execCommand('insertText', false, text); else document.execCommand('delete');
+}
+document.addEventListener('input', e => {
+  const box = e.inputType === 'insertText' && e.data === ' ' && listBox(e); if (!box) return;
+  if (/^[ \t]*- $/.test(lineBefore(box) || '')) typeOver(2, '• ');
+});
+let breaking = false; // the line break below is our own
+document.addEventListener('beforeinput', e => {
+  if (breaking || (e.inputType !== 'insertLineBreak' && e.inputType !== 'insertParagraph')) return;
+  const box = listBox(e), line = box && lineBefore(box), m = line && /^([ \t]*)([-•] )(.*)$/.exec(line); if (!m) return;
+  e.preventDefault();
+  if (m[3].trim()) { breaking = true; try { document.execCommand('insertLineBreak'); document.execCommand('insertText', false, m[1] + m[2]); } finally { breaking = false; } } else typeOver(line.length, '');
+});
+
 nodesLayer.addEventListener('keydown', e => {
   if (!editingId) return;
   e.stopPropagation();
@@ -3928,7 +3987,7 @@ function computeRequires() {
   return out;
 }
 function modEmit(event, ...args) {
-  for (const live of modLive.values()) for (const fn of live.handlers[event] || []) { try { fn(...args); } catch (e) { console.error('mod', event, e); } }
+  for (const first of [true, false]) for (const live of modLive.values()) for (const h of live.handlers[event] || []) if (h.first === first) { try { h.fn(...args); } catch (e) { console.error('mod', event, e); } }
 }
 const keyName = e => (e.ctrlKey || e.metaKey ? 'ctrl+' : '') + (e.altKey ? 'alt+' : '') + (e.shiftKey ? 'shift+' : '') + (e.key.length === 1 ? e.key.toLowerCase() : e.key.toLowerCase());
 function modKey(e) { // a mod's shortcut wins over the built-in one
@@ -4014,7 +4073,8 @@ function makeModApi(id, live) {
     addButton({ label, onClick }) { const b = document.createElement('button'); b.className = 'tb-btn mod-btn'; b.dataset.mod = id; b.innerHTML = `<span>${esc(label)}</span>`; b.addEventListener('click', e => { e.stopPropagation(); onClick(e); }); $('.tb-actions').insertBefore(b, $('.tb-actions').firstChild); track(() => b.remove()); return b; },
     addMenuItem(label, run, show) { live.items.push({ label, run, show }); },   // in a note's right-click menu; label may be a function of the note
     addElement(el) { el.dataset.mod = id; document.body.appendChild(el); track(() => el.remove()); return el; },
-    on(event, fn) { (live.handlers[event] = live.handlers[event] || []).push(fn); },   // 'open' | 'render' | 'note' (el, note) | 'body' (el, note: the description panel) | 'select' (id)
+    on(event, fn, { first = false } = {}) { (live.handlers[event] = live.handlers[event] || []).push({ fn, first: !!first }); }, // first: before the other mods (for one that redraws text others then dress)
+      // 'open' | 'render' | 'note' (el, note) | 'body' (el, note: the description panel) | 'select' (id)
     onCleanup(fn) { track(fn); },
     toast: (text) => toast(text),
     // --- content: data saved in the project, kept under this mod's own name ---
@@ -4031,7 +4091,7 @@ function makeModApi(id, live) {
     app: {
       get doc() { return doc; }, get selected() { return selectedId; }, get projectId() { return currentId; },
       note: i => N(i), notes: () => all(), children: i => childrenOf(i), element: i => els[i], size: i => ({ ...size(i) }),
-      select: i => select(i), focus: i => focusBranch(i), goTo: i => focusNote(i), edit: i => startEditing(i, false),
+      select: i => select(i), focus: i => focusBranch(i), goTo: i => focusNote(i), open: url => openLink(String(url)), edit: i => startEditing(i, false),
       render: () => render(), relayout: () => relayout(), checkpoint: () => checkpoint(), save: () => scheduleSave(),
       toWorld: (x, y) => toWorld(x, y), toScreen: (x, y) => toScreen(x, y), view: () => view(),
     },
@@ -4072,7 +4132,7 @@ function syncMods() {
     let changed = false;
     for (const id of [...modLive.keys()]) if (!want.has(id)) { stopMod(id); changed = true; }
     for (const id of want) if (!modLive.has(id)) { if (await startMod(id)) changed = true; }
-    if (changed) { modEmit('open', doc); render(); relayout(); }
+    if (changed) { for (const id in sizedText) delete sizedText[id]; modEmit('open', doc); render(); relayout(); }
     if (!modsMenu.hidden) paintMods();
   });
   return modSyncing;
@@ -4694,6 +4754,45 @@ deleteMany = indexed(deleteMany);
 insertNotes = indexed(insertNotes);
 applyScales = indexed(applyScales);
 togglePin = indexed(togglePin);
+
+/* ---- the picture an AI app asked for: runs only in a hidden window that cannot write (preload.js, main.js takeShot) ---- */
+async function lookAt({ note, section, zoom }) {
+  const wait = ms => new Promise(res => setTimeout(res, ms)), frames = () => new Promise(res => requestAnimationFrame(() => requestAnimationFrame(res)));
+  const limit = (p, ms) => Promise.race([p, wait(ms)]);
+  const shown = () => all().filter(n => els[n.id] && !goneNow.has(n.id) && !isHidden(n));
+  const centre = (r, k) => { const v = view(), mx = (r.x0 + r.x1) / 2, my = (r.y0 + r.y1) / 2, f = k / v.k; v.x = innerWidth / 2 - (mx - v.x) * f; v.y = innerHeight / 2 - (my - v.y) * f; v.k = k; cancelAnimationFrame(viewAnim); viewAnimating = true; viewChanged(); viewAnimating = false; };
+  const boxOf = ids => { // on screen, the open description included
+    const r = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
+    for (const id of ids) for (const el of [els[id], els[id] && els[id].querySelector(':scope > .nb-shell')]) if (el && el.isConnected && !isHidden(N(id))) { const b = el.getBoundingClientRect(); r.x0 = Math.min(r.x0, b.left); r.y0 = Math.min(r.y0, b.top); r.x1 = Math.max(r.x1, b.right); r.y1 = Math.max(r.y1, b.bottom); }
+    return r;
+  };
+  document.body.classList.add('look');
+  await limit(Promise.all([modSyncing, placing, document.fonts.ready]), 6000);
+  const frame = async () => {
+    if (note) {
+      openAround(note); if (selectedId !== note) select(note);
+      zoomToBranch(note, true); await wait(320); // its description has opened
+      const ids = [note, ...childrenOf(note).map(n => n.id)], m = 40;
+      for (let i = 0; i < 4; i++) {
+        const r = boxOf(ids), f = Math.min((innerWidth - 2 * m) / (r.x1 - r.x0), (innerHeight - 2 * m) / (r.y1 - r.y0));
+        centre(r, zoom ? zoom : f < 1 ? Math.max(MIN_K, view().k * f) : view().k); await frames();
+        if (zoom ? i : f >= 1) break;
+      }
+      const r = boxOf([note]); if (r.y0 < m || r.x0 < m) { view().y += Math.max(0, m - r.y0); view().x += Math.max(0, m - r.x0); viewChanged(); } // too big for the picture: from its top
+    } else {
+      if (section) { focusSection(section); await wait(520); selectSection(null); } else fitAll(false);
+      if (zoom) centre({ x0: 0, y0: 0, x1: innerWidth, y1: innerHeight }, zoom);
+    }
+    await frames();
+  };
+  await frame();
+  const pics = [...document.querySelectorAll('#nodes img')].filter(i => !i.complete);
+  if (pics.length) { await limit(Promise.all(pics.map(i => new Promise(res => { i.addEventListener('load', res); i.addEventListener('error', res); }))), 5000); await wait(60); }
+  await frame(); await wait(300); // what was still fading or opening
+  let small = 0, cut = 0;
+  for (const n of shown()) { const el = els[n.id], b = (el.querySelector(':scope > .nb-shell') || el).getBoundingClientRect(); if (b.right <= 0 || b.bottom <= 0 || b.left >= innerWidth || b.top >= innerHeight) continue; if (chipNow.has(n.id)) small++; else if (b.left < 0 || b.top < 0 || b.right > innerWidth || b.bottom > innerHeight) cut++; }
+  return { zoom: Math.round(view().k * 100) / 100, small, cut };
+}
 
 /* ---------------- boot ---------------- */
 

@@ -418,6 +418,25 @@ function putMcpFiles() { // the server and what it hands out, kept beside the da
   try { fs.copyFileSync(path.join(__dirname, 'mods', 'HOW-TO-WRITE-A-MOD.md'), path.join(mcpDir, 'mod-guide.md')); const inc = fs.readdirSync(path.join(__dirname, 'mods')).filter(f => f.endsWith('.js')); for (const f of fs.readdirSync(path.join(mcpDir, 'included-mods'))) if (f.endsWith('.js') && !inc.includes(f)) fs.rmSync(path.join(mcpDir, 'included-mods', f), { force: true }); for (const f of fs.readdirSync(path.join(__dirname, 'mods')).filter(f => f.endsWith('.js'))) fs.copyFileSync(path.join(__dirname, 'mods', f), path.join(mcpDir, 'included-mods', f)); } catch (e) { console.error(e); }
 }
 const inPage = code => (win && !win.isDestroyed() ? win.webContents.executeJavaScript(code, true) : Promise.resolve(null));
+// a picture of a project for an AI app, drawn in a hidden window of its own: the open window is not touched,
+// and the hidden one cannot write anything (preload.js)
+async function takeShot({ project, note, section, zoom, width, height }) {
+  const w = new BrowserWindow({ show: false, width, height, useContentSize: true, frame: false, skipTaskbar: true, backgroundColor: (THEMES[settings.theme] || THEMES.dark).color,
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, offscreen: true, backgroundThrottling: false, additionalArguments: ['--mindview-look=' + project] } });
+  let timer; const late = new Promise((_, no) => { timer = setTimeout(() => no(new Error('the picture took too long.')), 25000); });
+  try {
+    const wc = w.webContents;
+    wc.setWindowOpenHandler(() => ({ action: 'deny' })); wc.on('will-navigate', e => e.preventDefault()); wc.setAudioMuted(true);
+    return await Promise.race([late, (async () => {
+      await w.loadFile(path.join(__dirname, 'index.html'));
+      wc.debugger.attach('1.3'); // the system keeps windows no larger than the screen: the page is given its size, and drawn, this way
+      await wc.debugger.sendCommand('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+      const info = await wc.executeJavaScript(`lookAt(${JSON.stringify({ note, section, zoom })})`);
+      const { data } = await wc.debugger.sendCommand('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip: { x: 0, y: 0, width, height, scale: 1 } });
+      return { ...info, png: data };
+    })()]);
+  } finally { clearTimeout(timer); if (!w.isDestroyed()) w.destroy(); }
+}
 // a call from the MCP server while the app is open: save what is on screen, change the file, show the result
 async function mcpLive(tool, args) {
   let open = null;
@@ -430,6 +449,12 @@ async function mcpLive(tool, args) {
     for (const d of r.requestsDone || []) await inPage(`aiRequestDone(${JSON.stringify(d.id)}, ${JSON.stringify(d.summary || 'Done.')})`);
     if (r.show) { await inPage(`(currentId === ${JSON.stringify(r.show.project)} || openProject(${JSON.stringify(r.show.project)})), focusNote(${JSON.stringify(r.show.note)})`); if (win.isMinimized()) win.restore(); win.focus(); }
   } catch (e) { console.error('mcp', e); }
+  if (r.shot) {
+    const s = await takeShot(r.shot), extra = [];
+    if (s.small) extra.push(`${s.small} note${s.small > 1 ? 's are' : ' is'} too small to read here, as in Mindview at this zoom: ask for a section or a note to see more`);
+    if (s.cut) extra.push(`${s.cut} note${s.cut > 1 ? 's run' : ' runs'} past the edge: a larger width or height, or a smaller zoom, shows more`);
+    return { text: `${r.text} Zoom ${s.zoom}.${extra.map(t => ' ' + t + '.').join('')}`, image: s.png };
+  }
   return { text: r.text };
 }
 function startMcpBridge() {

@@ -1,6 +1,6 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
-contextBridge.exposeInMainWorld('desktop', {
+const api = {
   listProjects: () => ipcRenderer.sendSync('projects:list'),
   load: id => ipcRenderer.sendSync('project:load', id),
   save: (id, text) => ipcRenderer.invoke('project:save', id, text),
@@ -38,4 +38,16 @@ contextBridge.exposeInMainWorld('desktop', {
   mcpStatus: () => ipcRenderer.invoke('mcp:status'),
   mcpInstall: id => ipcRenderer.invoke('mcp:install', id),
   mcpRemove: id => ipcRenderer.invoke('mcp:remove', id),
-});
+};
+
+// A window that only takes a picture of a project (main.js, takeShot) can read, never write: whatever runs in it,
+// nothing it does reaches the projects, the settings or the open window.
+const look = (process.argv.find(a => a.startsWith('--mindview-look=')) || '').slice('--mindview-look='.length);
+if (look) {
+  const { listProjects, load, listArchived, getSettings, dataPath, build, imageBase, modsList, modRead, modsInProject } = api;
+  for (const k of Object.keys(api)) delete api[k];
+  Object.assign(api, { listProjects, load, listArchived, dataPath, build, imageBase, modsList, modRead, modsInProject,
+    getSettings: () => ({ ...getSettings(), lastProject: look }), looking: true });
+  for (const k of ['save', 'saveSync', 'setSettings', 'setTheme', 'setTitle']) api[k] = () => undefined;
+}
+contextBridge.exposeInMainWorld('desktop', api);

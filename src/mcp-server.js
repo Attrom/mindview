@@ -8,7 +8,7 @@ const path = require('path');
 const http = require('http');
 const crypto = require('crypto');
 
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
 const COLORS = ['none', 'amber', 'red', 'pink', 'violet', 'blue', 'teal', 'green'];
 const SIZES = ['sm', 'md', 'lg'];
 const LAYOUTS = ['row', 'column', 'grid', 'auto'];
@@ -21,8 +21,8 @@ const note = {
     id: { type: 'string', description: 'Existing note to change. Leave out to add a new note.' },
     ref: { type: 'string', description: 'A temporary name for a new note, so later notes in the same call can use it as their parent.' },
     parent: { type: 'string', description: 'Parent note: an id, or the ref of a note earlier in this call. Empty string makes it a top-level note.' },
-    title: { type: 'string', description: 'Short text shown on the canvas.' },
-    description: { type: 'string', description: 'Longer text, shown only when the note is selected.' },
+    title: { type: 'string', description: 'Short text shown on the canvas. Style words with <b>bold</b>, <i>italic</i>, <hand>handwritten</hand>, <red>, <green> or <blue> (saved with the Text styles mod, which this switches on for the project; \\<b> writes the tag itself).' },
+    description: { type: 'string', description: 'Longer text, shown only when the note is selected. Takes the same style tags as the title. A line starting with "- " is a bullet (indent for a list inside a list). If read_project says Markdown is on, headings (#), numbered lists, **bold**, *italic*, ~~strike~~, `code`, quotes, links and tables are drawn too.' },
     color: { type: 'string', enum: COLORS },
     size: { type: 'string', enum: SIZES },
     url: { type: 'string', description: 'Link followed when the note is clicked: a web address, or a mindview:// link to a note or section (clicking brings it into view). Empty string removes it.' },
@@ -35,14 +35,14 @@ const note = {
       base64: { type: 'string', description: 'The picture file, base64-encoded (png, jpg, gif, webp, bmp, avif or svg).' },
       in: { type: 'string', enum: ['note', 'description'], description: 'Show it in the note on the canvas (default), or only with the description.' } } } },
     remove_images: { type: 'array', items: { type: 'string' }, description: 'Pictures to take off the note, by the names read_project gives, or ["all"]. Done before `images` are added.' },
-    table: { type: 'object', description: 'The table shown in the note; replaces the one there. No rows removes it.', properties: { rows: { type: 'array', items: { type: 'array', items: { type: 'string' } } }, header: { type: 'boolean', description: 'The first row is a header (default true).' } }, required: ['rows'] },
+    table: { type: 'object', description: 'The table shown in the note; replaces the one there. No rows removes it. With Markdown on, cells may use **bold**, *italic*, ~~strike~~, `code` and links, and columns of numbers are aligned right.', properties: { rows: { type: 'array', items: { type: 'array', items: { type: 'string' } } }, header: { type: 'boolean', description: 'The first row is a header (default true).' } }, required: ['rows'] },
     cells: { type: 'array', description: 'Change single cells of the table, leaving the rest as it is. Rows and columns count from 1, the header row included; one past the end adds a row or column.', items: { type: 'object', properties: { row: { type: 'number' }, column: { type: 'number' }, text: { type: 'string' } }, required: ['row', 'column', 'text'] } },
     section: { type: 'string', description: 'Put the note in this section (its id or label). Empty string takes it out. A section frame wraps its notes by itself.' },
   },
 };
 const TOOLS = [
   { name: 'list_projects', description: 'List the Mindview projects (id, name, number of notes).', inputSchema: { type: 'object', properties: {} } },
-  { name: 'read_project', description: 'Read a project as an indented outline of its notes (ids in brackets), with arrows and sections listed below. Notes placed by hand show their position. Give `note` to read one note in full with its branch, or `query` to list only the notes whose title, description or table contains the text.',
+  { name: 'read_project', description: 'Read a project as an indented outline of its notes (ids in brackets), with arrows and sections listed below. Notes placed by hand show their position; styled words show their tags, as write_notes takes them. A title or description you write replaces the old one with its styles, so keep the tags you want to keep. Give `note` to read one note in full with its branch, or `query` to list only the notes whose title, description or table contains the text.',
     inputSchema: { type: 'object', properties: { project: { type: 'string', description: 'Project id or name.' }, note: { type: 'string' }, query: { type: 'string' } }, required: ['project'] } },
   { name: 'write_notes', description: 'Add new notes and/or change existing ones, several at once. A note with `id` is changed (only the fields given); a note without is added. Notes form a tree through `parent`; build a whole branch in one call by giving new notes a `ref` and using it as the `parent` of later ones.',
     inputSchema: { type: 'object', properties: { project: { type: 'string' }, notes: { type: 'array', items: note, minItems: 1 } }, required: ['project', 'notes'] } },
@@ -61,6 +61,8 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: { source: { type: 'string', description: 'The complete mod file.' }, project: { type: 'string', description: 'Switch it on for this project only. Leave out to switch it on for all projects.' }, media: { type: 'array', description: 'Example pictures or GIFs for the mod page, saved in a folder named after the mod; list their names in the header "media".', items: { type: 'object', properties: { name: { type: 'string', description: 'File name, e.g. example.gif' }, base64: { type: 'string', description: 'The file content, base64-encoded (png, jpg, gif or webp).' }, path: { type: 'string', description: 'Or: the full path of a picture on this computer to copy.' } }, required: ['name'] } } }, required: ['source'] } },
   { name: 'requests', description: 'Requests the user left for you inside Mindview (they pointed at something there and typed an instruction). Call it when they ask you to do their Mindview requests. Carry each one out with the other tools, then call this again with `done` to report what you did.',
     inputSchema: { type: 'object', properties: { done: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, summary: { type: 'string', description: 'One or two short sentences on what you did.' } }, required: ['id', 'summary'] } } } } },
+  { name: 'screenshot', description: 'See how a project looks in Mindview, as a picture: the whole project, one section, or one note with its description open and the notes right under it. Use it to check your work after writing notes. It does not move what the user has on screen. Mindview must be open.',
+    inputSchema: { type: 'object', properties: { project: { type: 'string', description: 'Project id or name.' }, note: { type: 'string', description: 'Note id.' }, section: { type: 'string', description: 'Section id or label.' }, zoom: { type: 'number', description: '1 is 100%. Left out: what fits.' }, width: { type: 'number', description: 'Pixels, default 1400.' }, height: { type: 'number', description: 'Pixels, default 900. Give more for a long description.' } }, required: ['project'] } },
   { name: 'show_note', description: 'Bring a note into view in the Mindview window (Mindview must be open).',
     inputSchema: { type: 'object', properties: { project: { type: 'string' }, note: { type: 'string' } }, required: ['project', 'note'] } },
 ];
@@ -147,6 +149,62 @@ function gridPlaces(cells, columns, gap, x0, y0) {
   return cells.map((_, i) => ({ x: Math.round(xs[i % columns]), y: Math.round(ys[Math.floor(i / columns)]) }));
 }
 
+/* ---- text styles: what the Text styles mod (src/mods/text-style.js) keeps in n.mod['text-style'].
+   AI apps write and read them as tags; the tags themselves never end up in the text ---- */
+const STYLES = 'text-style', STYLE_KEYS = ['b', 'i', 'h', 'c'];
+const TAGS = { b: ['b', true], i: ['i', true], hand: ['h', true], red: ['c', 'red'], green: ['c', 'green'], blue: ['c', 'blue'] };
+const sameStyle = (x, y) => STYLE_KEYS.every(k => (x && x[k]) === (y && y[k]));
+const spread = (len, runs) => { const a = new Array(len).fill(null); for (const [s, e, st] of Array.isArray(runs) ? runs : []) for (let i = Math.max(0, s); i < Math.min(len, e); i++) a[i] = st; return a; };
+function runsOf(a) { const out = []; let i = 0; while (i < a.length) { let j = i; while (j < a.length && sameStyle(a[j], a[i])) j++; if (a[i] && STYLE_KEYS.some(k => a[i][k])) out.push([i, j, a[i]]); i = j; } return out; }
+// '<b>Due</b> today' -> { text: 'Due today', runs: [[0, 3, {b: true}]] }. A tag without its partner is ordinary text; \<b> writes the tag itself.
+function readTags(src) {
+  const re = /(\\?)<(\/?)(b|i|hand|red|green|blue)>/g, marks = [], open = []; let m;
+  while ((m = re.exec(src))) {
+    const mark = { at: m.index, len: m[0].length, name: m[3], esc: !!m[1] }; marks.push(mark);
+    if (mark.esc) continue;
+    if (!m[2]) { open.push(mark); continue; }
+    let q = open.length - 1; while (q >= 0 && open[q].name !== mark.name) q--;
+    if (q >= 0) { mark.closes = open[q]; open[q].paired = true; open.splice(q, 1); }
+  }
+  let text = '', at = 0; const chars = [], on = [];
+  const put = t => { const st = {}; for (const o of on) st[TAGS[o.name][0]] = TAGS[o.name][1]; for (let i = 0; i < t.length; i++) chars.push(on.length ? st : null); text += t; };
+  for (const k of marks) {
+    put(src.slice(at, k.at)); at = k.at + k.len;
+    if (k.esc) put(src.slice(k.at + 1, at));
+    else if (k.closes) on.splice(on.indexOf(k.closes), 1);
+    else if (k.paired) on.push(k);
+    else put(src.slice(k.at, at));
+  }
+  put(src.slice(at));
+  return { text, runs: runsOf(chars) };
+}
+// the styles of a title (t) or description (d), on the words they were put on even if the text changed since (as follow() in the mod)
+function styleRuns(n, key) {
+  const text = String((key === 't' ? n.text : n.body) || ''), part = n.mod && n.mod[STYLES] && n.mod[STYLES][key];
+  if (!part || typeof part.text !== 'string') return [];
+  if (part.text === text) return runsOf(spread(text.length, part.runs));
+  const o = part.text; let p = 0, q = 0; while (p < o.length && p < text.length && o[p] === text[p]) p++;
+  while (q < o.length - p && q < text.length - p && o[o.length - 1 - q] === text[text.length - 1 - q]) q++;
+  const a = spread(o.length, part.runs);
+  return runsOf(a.slice(0, p).concat(new Array(text.length - p - q).fill(p > 0 ? a[p - 1] : null), a.slice(o.length - q)));
+}
+function withTags(n, key, oneLine) { // the text with its tags, as write_notes takes it
+  const full = String((key === 't' ? n.text : n.body) || ''), text = oneLine ? first(full) : full, plain = t => t.replace(/\\?<\/?(b|i|hand|red|green|blue)>/g, '\\$&'); let out = '', at = 0;
+  for (const [s, e0, st] of styleRuns(n, key)) {
+    const e = Math.min(e0, text.length); if (s >= e) continue;
+    const names = [st.b && 'b', st.i && 'i', st.h && 'hand', TAGS[st.c] && st.c].filter(Boolean);
+    out += plain(text.slice(at, s)) + names.map(x => `<${x}>`).join('') + plain(text.slice(s, e)) + names.reverse().map(x => `</${x}>`).join(''); at = e;
+  }
+  return out + plain(text.slice(at));
+}
+const wholeStyle = n => { const s = (n.mod && n.mod[STYLES]) || {}; return [s.bold && 'bold', s.italic && 'italic', s.hand && 'handwritten', s.color].filter(Boolean).join(', '); };
+function setStyles(n, key, text, runs) {
+  const s = { ...((n.mod && n.mod[STYLES]) || {}) };
+  if (runs.length) s[key] = { text, runs }; else delete s[key];
+  if (Object.keys(s).length) n.mod = { ...n.mod, [STYLES]: s };
+  else if (n.mod) { n.mod = { ...n.mod }; delete n.mod[STYLES]; if (!Object.keys(n.mod).length) delete n.mod; }
+}
+
 function modHeader(source) {
   const m = /^\s*\/\*\s*@mindview-mod\s*([\s\S]*?)\*\//.exec(source); if (!m) return null;
   try { const j = JSON.parse(m[1]); if (!/^[a-z0-9][a-z0-9-]{1,48}$/.test(j.id || '')) return null; return { id: j.id, name: String(j.name || j.id), kind: j.kind === 'content' ? 'content' : 'usage', description: String(j.description || ''), tags: (Array.isArray(j.tags) ? j.tags : []).map(String) }; } catch { return null; }
@@ -220,6 +278,7 @@ function makeOps(dataDir) {
   const line = (d, n, depth) => {
     const tags = [];
     if (n.color && n.color !== 'none') tags.push(n.color);
+    if (wholeStyle(n)) tags.push('title style: ' + wholeStyle(n));
     if (n.body) tags.push('has description');
     if (n.url) tags.push('link');
     if ((n.images || []).length + (n.bodyImages || []).length) tags.push('images');
@@ -227,11 +286,18 @@ function makeOps(dataDir) {
     const at = placeOf(d, n); if (at) tags.push(d.nodes[n.parentId] ? `placed ${at.x},${at.y} from its parent` : `at ${at.x},${at.y}`);
     const sec = !n.parentId || n.section !== undefined ? sectionOf(d, n) : '';
     if (sec) tags.push('section: ' + sec);
-    return `${'  '.repeat(depth)}- [${n.id}] ${first(n.text) || '(untitled)'}${tags.length ? '  (' + tags.join(', ') + ')' : ''}`;
+    return `${'  '.repeat(depth)}- [${n.id}] ${withTags(n, 't', true) || '(untitled)'}${tags.length ? '  (' + tags.join(', ') + ')' : ''}`;
   };
   const outline = (d, id, depth, out) => { for (const n of kids(d, id)) { out.push(line(d, n, depth)); outline(d, n.id, depth + 1, out); } return out; };
   const arrows = (d, only) => d.links.filter(L => L.kind === 'flow' && d.nodes[L.a] && d.nodes[L.b] && (!only || only.has(L.a) || only.has(L.b)))
     .map(L => `[${L.a}] ${first(d.nodes[L.a].text)} ${L.dir === 'both' ? '<->' : '->'} [${L.b}] ${first(d.nodes[L.b].text)}`);
+
+  const modPrefs = () => { try { return JSON.parse(fs.readFileSync(path.join(dataDir, 'settings.json'), 'utf8')).mods || {}; } catch { return {}; } };
+  const has = (l, mod) => Array.isArray(l) && l.includes(mod);
+  const modOn = (id, d, mod) => { // as modsWanted in app.js
+    const m = modPrefs();
+    return (has(m.global, mod) && !has((m.excluded || {})[id], mod)) || has((m.projects || {})[id], mod) || has(d.mods, mod) || (d.requires || []).some(q => q && q.id === mod);
+  };
 
   const run = {
     list_projects() {
@@ -242,8 +308,9 @@ function makeOps(dataDir) {
       const id = find(project), d = load(id);
       if (nid) {
         const n = need(d, nid), path_ = []; for (let p = d.nodes[n.parentId]; p; p = d.nodes[p.parentId]) path_.unshift(first(p.text));
-        const out = [`Note [${n.id}] in "${d.name || id}"`, `Title: ${n.text || ''}`];
+        const out = [`Note [${n.id}] in "${d.name || id}"`, `Title: ${withTags(n, 't')}`];
         if (path_.length) out.push('Under: ' + path_.join(' > '));
+        if (wholeStyle(n)) out.push('Style of the whole title: ' + wholeStyle(n));
         out.push(`Colour: ${n.color || 'none'}, size: ${n.size || 'md'}`);
         if (n.url) out.push('Link: ' + n.url);
         const sec = sectionOf(d, n); if (sec) out.push('Section: ' + sec);
@@ -251,7 +318,7 @@ function makeOps(dataDir) {
         if (n.width) out.push('Width: ' + n.width);
         for (const [k, where] of [['images', 'the note'], ['bodyImages', 'the description']]) if ((n[k] || []).length) out.push(`Pictures in ${where}: ` + n[k].map(i => (/^data:/.test(i) ? '(inline picture)' : i)).join(', '));
         if (hasTable(n)) out.push(`Table (${n.table.head ? 'row 1 is the header' : 'no header'}):\n` + n.table.rows.map((r, i) => `${i + 1} | ` + r.map(c => c.replace(/\n/g, ' / ')).join(' | ')).join('\n'));
-        if (n.body) out.push('Description:\n' + n.body);
+        if (n.body) out.push('Description:\n' + withTags(n, 'd'));
         const sub = outline(d, n.id, 0, []); if (sub.length) out.push('Notes under it:\n' + sub.join('\n'));
         const ar = arrows(d, new Set([n.id])); if (ar.length) out.push('Arrows:\n' + ar.join('\n'));
         return { text: out.join('\n') };
@@ -263,7 +330,7 @@ function makeOps(dataDir) {
       }
       const out = outline(d, null, 0, []), ar = arrows(d);
       const secs = Object.values(d.sections || {}).map(s => `[${s.id}] ${s.label || '(no label)'}${s.parent && d.sections[s.parent] ? `  (inside: ${d.sections[s.parent].label || s.parent})` : ''}  link: ${linkTo(id, s.id)}`);
-      return { text: `Project "${d.name || id}" (id: ${id}), ${Object.keys(d.nodes).length} notes\n` + (out.join('\n') || '(empty)') + (ar.length ? '\n\nArrows:\n' + ar.join('\n') : '') + (secs.length ? '\n\nSections:\n' + secs.join('\n') : '') };
+      return { text: `Project "${d.name || id}" (id: ${id}), ${Object.keys(d.nodes).length} notes. Markdown is ${modOn(id, d, 'markdown') ? 'on' : 'off'}.\n` + (out.join('\n') || '(empty)') + (ar.length ? '\n\nArrows:\n' + ar.join('\n') : '') + (secs.length ? '\n\nSections:\n' + secs.join('\n') : '') };
     },
     write_section({ project, id: sid, label, color, parent }) {
       const id = find(project), d = load(id);
@@ -325,6 +392,7 @@ function makeOps(dataDir) {
     write_notes({ project, notes }) {
       const id = find(project), d = load(id);
       if (!Array.isArray(notes) || !notes.length) throw fail('Give at least one note.');
+      let styled = false;
       const refs = {}, done = [], pictures = notes.map(a => { if (a.images !== undefined && !Array.isArray(a.images)) throw fail('images is a list.'); return (a.images || []).map(readImage); }); // all read first: a bad one stops the call before anything is kept
       const parentOf = v => { if (v === '' || v === null) return null; if (refs[v]) return refs[v]; need(d, v); return v; };
       for (const [i, a] of notes.entries()) {
@@ -338,15 +406,15 @@ function makeOps(dataDir) {
             for (let x = p; x; x = d.nodes[x] && d.nodes[x].parentId) if (x === n.id) throw fail(`Cannot move [${n.id}] under itself or one of its own notes.`);
             if ((n.parentId || null) !== p) { const sib = kids(d, p); n.parentId = p; n.y = sib.length ? sib[sib.length - 1].y + 60 : (p ? d.nodes[p].y : 0); if (p) { n.x = d.nodes[p].x + 300; delete n.section; } delete n.nudge; delete n.spot; dropPlans(d, [n.id]); }
           }
-          done.push(`changed [${n.id}] ${first(a.title !== undefined ? a.title : n.text)}`);
+          done.push(() => `changed [${n.id}] ${first(n.text)}`);
         } else {
           const p = a.parent === undefined ? null : parentOf(a.parent), sib = kids(d, p), nid = uid();
           n = d.nodes[nid] = { id: nid, parentId: p, x: p ? d.nodes[p].x + 300 : (sib.length ? sib[sib.length - 1].x : 0), y: sib.length ? sib[sib.length - 1].y + (p ? 60 : 240) : (p ? d.nodes[p].y : 0), text: '', size: p ? 'md' : 'lg', color: p ? d.nodes[p].color || 'none' : 'none' };
           if (a.ref) refs[a.ref] = nid;
-          done.push(`added [${nid}] ${first(a.title)}`);
+          done.push(() => `added [${nid}] ${first(n.text)}`);
         }
-        if (a.title !== undefined) n.text = String(a.title);
-        if (a.description !== undefined) { if (a.description) n.body = String(a.description); else delete n.body; }
+        if (a.title !== undefined) { const t = readTags(String(a.title)); n.text = t.text; setStyles(n, 't', t.text, t.runs); styled = styled || !!t.runs.length; }
+        if (a.description !== undefined) { const t = readTags(String(a.description || '')); if (t.text) n.body = t.text; else delete n.body; setStyles(n, 'd', t.text, t.text ? t.runs : []); styled = styled || !!t.runs.length; }
         if (a.color !== undefined) n.color = a.color;
         if (a.size !== undefined) n.size = a.size;
         if (a.url !== undefined) { if (a.url) { if (!/^(https?|mindview):\/\//i.test(a.url)) throw fail('A link must start with http://, https:// or mindview://'); n.url = a.url; } else delete n.url; }
@@ -372,8 +440,9 @@ function makeOps(dataDir) {
           n.x = Math.round(mates.length ? Math.min(...mates.map(m => m.o.x)) : s.x + 22); n.y = Math.round(mates.length ? Math.max(...mates.map(m => m.o.y + m.z.h)) + 40 : s.y + 44);
         }
       }
+      if (styled && !has((modPrefs().excluded || {})[id], STYLES) && !(d.requires || []).some(q => q && q.id === STYLES)) d.requires = [...(d.requires || []), { id: STYLES, name: 'Text styles', version: '2.2.0' }]; // the project now needs the mod: this switches it on here
       save(id, d);
-      return { text: done.join('\n'), changed: id };
+      return { text: done.map(f => f()).join('\n'), changed: id };
     },
     delete_notes({ project, ids }) {
       const id = find(project), d = load(id); let count = 0;
@@ -445,6 +514,13 @@ function makeOps(dataDir) {
         list.map(r => `Request ${r.id}, in project "${r.projectName}" (id: ${r.project}).\nThey pointed at ${r.pointed}\nInstruction: ${r.instruction}`).join('\n\n') : 'No requests are waiting.';
       return { text: (finished.length ? `Marked ${finished.length} done. ` : '') + text, requestsDone: finished };
     },
+    screenshot({ project, note: nid, section, zoom, width, height }) {
+      const id = find(project), d = load(id), px = (v, or) => (Number(v) > 0 ? Math.round(Math.min(3000, Math.max(300, Number(v)))) : or);
+      if (nid && section) throw fail('Give a note or a section, not both.');
+      if (nid) need(d, nid);
+      const sec = section ? secOf(d, section) : undefined, what = nid ? `"${first(d.nodes[nid].text) || '(untitled)'}" in "${d.name || id}"` : sec ? `the section "${d.sections[sec].label || '(no label)'}" in "${d.name || id}"` : `"${d.name || id}"`;
+      return { text: `This is ${what}.`, shot: { project: id, note: nid || undefined, section: sec, zoom: Number(zoom) > 0 ? Math.min(16, Math.max(0.12, Number(zoom))) : undefined, width: px(width, 1400), height: px(height, 900) }, offline: 'Mindview is not open, so it cannot be drawn. Open Mindview and try again.' };
+    },
     show_note({ project, note: nid }) {
       const id = find(project), d = load(id); need(d, nid);
       return { text: `Showing "${first(d.nodes[nid].text)}" in Mindview.`, show: { project: id, note: nid }, offline: 'Mindview is not open, so there is nothing to show it in. Open Mindview and try again.' };
@@ -464,7 +540,7 @@ if (require.main === module) {
   const viaApp = (tool, args) => new Promise(resolve => {
     let live; try { live = JSON.parse(fs.readFileSync(path.join(dataDir, 'mcp', 'live.json'), 'utf8')); } catch { return resolve(null); }
     const body = JSON.stringify({ tool, args });
-    const req = http.request({ host: '127.0.0.1', port: live.port, method: 'POST', path: '/', timeout: 20000, headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), 'x-mindview': live.token } }, res => {
+    const req = http.request({ host: '127.0.0.1', port: live.port, method: 'POST', path: '/', timeout: 40000, headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), 'x-mindview': live.token } }, res => {
       let s = ''; res.setEncoding('utf8'); res.on('data', c => { s += c; }); res.on('end', () => { try { resolve(res.statusCode === 200 ? JSON.parse(s) : null); } catch { resolve(null); } });
     });
     req.on('timeout', () => req.destroy()); req.on('error', () => resolve(null)); req.end(body);
@@ -472,7 +548,7 @@ if (require.main === module) {
   async function callTool(name, args) {
     try {
       const live = await viaApp(name, args);
-      if (live) return { content: [{ type: 'text', text: live.text }], isError: !!live.error };
+      if (live) return { content: [...(live.image ? [{ type: 'image', data: live.image, mimeType: 'image/png' }] : []), { type: 'text', text: live.text }], isError: !!live.error };
       const r = ops.call(name, args);
       return { content: [{ type: 'text', text: r.offline || r.text }], isError: !!r.offline };
     } catch (e) { return { content: [{ type: 'text', text: e.expected ? e.message : 'Mindview could not do that: ' + e.message }], isError: true }; }

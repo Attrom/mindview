@@ -1027,3 +1027,20 @@ body.ai-mode #viewport { box-shadow: inset 0 0 0 2px var(--accent); }
 /* live sync state in the Share menu */
 #share-menu .lv-dot { display: inline-block; width: 7px; height: 7px; margin-right: 7px; border-radius: 50%; background: var(--text-faint); vertical-align: 1px; }
 #share-menu .lv-dot.on { background: #3fb950; }
+
+/* ---------- lines of text: list items with a round bullet (putText in app.js). Mods that draw text use these too ---------- */
+.tx-l { display: block; }
+.tx-x { display: none; } /* what stands in the text but is not shown */
+.tx-li { padding-left: calc((var(--d, 0) + 1) * 1.15em); }
+.tx-m { display: inline-block; min-width: 1.15em; margin-left: -1.15em; text-align: left; }
+.tx-m:not(.num)::before { content: "•"; }
+/* while it is written, the text is plain */
+.node.editing > .text .tx-l, #note-body .nb-text:focus .tx-l { display: inline; padding: 0; }
+.node.editing > .text .tx-x, #note-body .nb-text:focus .tx-x { display: inline; }
+.node.editing > .text .tx-m, #note-body .nb-text:focus .tx-m { display: inline; margin: 0; }
+.node.editing > .text .tx-m::before, #note-body .nb-text:focus .tx-m::before { content: none; }
+
+/* ---------- the window that takes a picture for an AI app (lookAt in app.js): only the canvas ---------- */
+.look > :not(#viewport), .look #empty, .look .t-add, .look .handle { display: none !important; }
+.look *, .look *::before, .look *::after { transition: none !important; animation: none !important; caret-color: transparent !important; }
+.look #note-body.empty { display: none; }

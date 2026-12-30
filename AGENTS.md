@@ -131,6 +131,9 @@ open a pull request and stop there.
   existing helpers (`canonNodes`, `fromCanon`) when touching save, load or undo.
 - A note under another note has no position of its own unless it carries `spot` (from its parent's corner, at 100%). `arrange_notes`
   in `src/mcp-server.js` writes guessed positions plus `doc.toPlace`; the window replaces them by real sizes (`settlePlaces`).
+- The `textContent` of a title, description or cell on the page is always exactly the note's text. Lists (`putText`), the Markdown
+  mod and the Text styles mod rely on it: signs that are not shown are hidden (`.tx-x`), never left out.
+- The AI tool `screenshot` draws in a hidden window that cannot write: `src/preload.js` gives it only what reads. Keep it that way.
 - A project file may carry data from mods you do not know (`n.mod`, `doc.modData`). Always keep it.
 - To test the update check without touching a real install, set `MINDVIEW_UPDATE_URL` (a folder address serving
   `version.json` and `app.asar`) and `MINDVIEW_UPDATE_TARGET` (the file to replace) before `npm start`.

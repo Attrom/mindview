@@ -2,13 +2,13 @@
 {
   "id": "text-style",
   "name": "Text styles",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "kind": "content",
   "description": "Select words in a note or its description to make them bold, italic, handwritten or coloured. Right-click a note to style all of it. Saved with the project.",
   "author": "Mindview",
   "tags": ["Text formatting", "Style"],
   "icon": "M4.5 16L10 4l5.500 12M6.600 11.500h6.800",
-  "about": "Make some words stand out: bold, italic, handwritten, or red, green or blue.\n\n- Edit a note's title (click it twice), or click into its description.\n- Select the words you want to change. A small bar appears above them.\n- Pick a style or a colour. Pick it again to take it off, or use × to clear everything.\n- Ctrl+B and Ctrl+I work too.\n\nTo style a whole note at once, right-click it and choose Bold, Italic, Handwritten or Text colour.\n\nThe styles are saved in the project, so people you share it with see them too (they are asked to add this mod).",
+  "about": "Make some words stand out: bold, italic, handwritten, or red, green or blue.\n\n- Edit a note's title (click it twice), or click into its description.\n- Select the words you want to change. A small bar appears above them.\n- Pick a style or a colour. Pick it again to take it off, or use × to clear everything.\n- Ctrl+B and Ctrl+I work too.\n\nTo style a whole note at once, right-click it and choose Bold, Italic, Handwritten or Text colour.\n\nAI apps connected to Mindview can use these styles too.\n\nThe styles are saved in the project, so people you share it with see them too (they are asked to add this mod).",
   "media": ["select.gif", "result.png"]
 }
 */
@@ -36,24 +36,33 @@ Mindview.mod(api => {
   }
 
   // ---- drawing ----
+  // wraps the styled words where they stand, so it also works on text drawn with lists or markdown
+  function unpaint(el) {
+    const old = el.querySelectorAll('.ts'); if (!old.length) return;
+    for (const sp of old) sp.replaceWith(...sp.childNodes);
+    el.normalize();
+  }
   function paint(el, text, part) {
     const runs = part ? part.runs : [];
-    const sig = text + '\u0000' + JSON.stringify(runs);
-    if (el.dataset.ts === sig) return;
-    if (!runs.length && !el.dataset.ts) return; // nothing styled, nothing to undo
-    const frag = document.createDocumentFragment(); let at = 0;
-    for (const [s, e, st] of runs) {
-      if (s > at) frag.appendChild(document.createTextNode(text.slice(at, s)));
-      const sp = document.createElement('span'); sp.className = 'ts';
-      if (st.b) sp.style.fontWeight = '700';
-      if (st.i) sp.style.fontStyle = 'italic';
-      if (st.h) sp.style.fontFamily = FONT;
-      if (st.c) { sp.style.color = COLORS[st.c] || ''; sp.style.setProperty('--tc', COLORS[st.c] || ''); }
-      sp.textContent = text.slice(s, e); frag.appendChild(sp); at = e;
+    const sig = runs.length ? text + '\u0000' + JSON.stringify(runs) : '';
+    if ((el.dataset.ts || '') === sig && (!sig || el.querySelector('.ts'))) return;
+    unpaint(el);
+    if (sig) el.dataset.ts = sig; else delete el.dataset.ts;
+    if (!sig || el.textContent !== text) return;
+    const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), nodes = []; let n, at = 0;
+    while ((n = walk.nextNode())) { nodes.push([n, at, at + n.length]); at += n.length; }
+    for (const [node, from, to] of nodes) {
+      for (const [s, e, st] of [...runs].reverse()) { // from the back, so the offsets before stay right
+        const a = Math.max(s, from), z = Math.min(e, to); if (a >= z) continue;
+        const r = document.createRange(); r.setStart(node, a - from); r.setEnd(node, z - from);
+        const sp = document.createElement('span'); sp.className = 'ts';
+        if (st.b) sp.style.fontWeight = '700';
+        if (st.i) sp.style.fontStyle = 'italic';
+        if (st.h) sp.style.fontFamily = FONT;
+        if (st.c) { sp.style.color = COLORS[st.c] || ''; sp.style.setProperty('--tc', COLORS[st.c] || ''); }
+        r.surroundContents(sp);
+      }
     }
-    if (at < text.length) frag.appendChild(document.createTextNode(text.slice(at)));
-    el.textContent = ''; el.appendChild(frag);
-    el.dataset.ts = runs.length ? sig : '';
   }
   function partFor(note, key, text) {
     const s = api.data(note); if (!s || !s[key]) return null;
@@ -70,12 +79,14 @@ Mindview.mod(api => {
     t.style.fontFamily = s.hand ? FONT : '';
     t.style.color = s.color ? COLORS[s.color] || '' : '';
     if (!el.classList.contains('editing')) paint(t, note.text || '', partFor(note, 't', note.text || ''));
+    const pb = el.querySelector(':scope > .pin-body > .pb-text'); // the description kept open in the note
+    if (pb) paint(pb, pb.textContent, partFor(note, 'd', pb.textContent));
   }
   api.on('note', dress);
   api.on('body', (el, note) => paint(el, el.textContent, partFor(note, 'd', el.textContent)));
   api.onCleanup(() => {
-    for (const n of api.app.notes()) { const el = api.app.element(n.id); if (el) { dress(el, {}); const t = el.querySelector('.text'); if (t && t.dataset.ts) { t.textContent = n.text || ''; t.dataset.ts = ''; } } }
-    const b = document.querySelector('#note-body .nb-text'); if (b && b.dataset.ts) { b.textContent = b.textContent; b.dataset.ts = ''; }
+    for (const n of api.app.notes()) { const el = api.app.element(n.id); if (el) { dress(el, {}); const t = el.querySelector('.text'); if (t) paint(t, t.textContent, null); } }
+    const b = document.querySelector('#note-body .nb-text'); if (b) paint(b, b.textContent, null);
   });
 
   // ---- the whole note, from its right-click menu ----
