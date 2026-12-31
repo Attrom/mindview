@@ -411,7 +411,7 @@ const http = require('http');
 const mcp = require('./mcp-server.js');
 const mcpDir = path.join(dataDir, 'mcp');
 const mcpScript = path.join(mcpDir, 'mindview-mcp.js');
-const mcpOps = mcp.makeOps(dataDir);
+const mcpOps = mcp.makeOps(dataDir, () => settings.mods);
 function putMcpFiles() { // the server and what it hands out, kept beside the data so an AI app can run it without the app
   fs.mkdirSync(path.join(mcpDir, 'included-mods'), { recursive: true });
   fs.copyFileSync(path.join(__dirname, 'mcp-server.js'), mcpScript);
@@ -444,7 +444,9 @@ async function mcpLive(tool, args) {
   const r = mcpOps.call(tool, args, true);
   try {
     if (r.changed) live.saved(r.changed);
+    if (r.flip) await inPage(`aiModPrefs(${JSON.stringify(mcp.switchMod(settings.mods, r.flip))})`); // before the project is opened again
     if (r.changed && r.changed === open) await inPage('reloadAfterShare()');
+    if (r.flip && r.flip.project === open) await inPage(`syncMods().then(() => toast(${JSON.stringify(`Mod “${r.flip.name}” is ${r.flip.on ? 'on' : 'off'}`)}))`);
     if (r.mod) await inPage(`aiModSaved(${JSON.stringify(r.mod.id)}, ${JSON.stringify(r.mod.project)})`);
     for (const d of r.requestsDone || []) await inPage(`aiRequestDone(${JSON.stringify(d.id)}, ${JSON.stringify(d.summary || 'Done.')})`);
     if (r.show) { await inPage(`(currentId === ${JSON.stringify(r.show.project)} || openProject(${JSON.stringify(r.show.project)})), focusNote(${JSON.stringify(r.show.note)})`); if (win.isMinimized()) win.restore(); win.focus(); }

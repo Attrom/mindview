@@ -4695,6 +4695,7 @@ function aiTask(text) {
     done(msg, err) { el.className = 'ai-task' + (err ? ' err' : ''); el.querySelector('.at-text').textContent = msg; if (!err) setTimeout(() => el.remove(), 20000); } };
 }
 // the AI saved a mod: switch it on and (re)start it
+function aiModPrefs(mods) { settings.mods = mods; saveModSettings(); } // an AI app turned a mod on or off for a project (set_mod)
 async function aiModSaved(id, project) {
   refreshMods(); const meta = modMeta(id); if (!meta) return;
   if (meta.kind === 'content' && project === currentId) { doc.mods = [...new Set([...(doc.mods || []), id])]; scheduleSave(); }

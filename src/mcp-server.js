@@ -8,7 +8,7 @@ const path = require('path');
 const http = require('http');
 const crypto = require('crypto');
 
-const VERSION = '1.3.0';
+const VERSION = '1.4.0';
 const COLORS = ['none', 'amber', 'red', 'pink', 'violet', 'blue', 'teal', 'green'];
 const SIZES = ['sm', 'md', 'lg'];
 const LAYOUTS = ['row', 'column', 'grid', 'auto'];
@@ -22,7 +22,7 @@ const note = {
     ref: { type: 'string', description: 'A temporary name for a new note, so later notes in the same call can use it as their parent.' },
     parent: { type: 'string', description: 'Parent note: an id, or the ref of a note earlier in this call. Empty string makes it a top-level note.' },
     title: { type: 'string', description: 'Short text shown on the canvas. Style words with <b>bold</b>, <i>italic</i>, <hand>handwritten</hand>, <red>, <green> or <blue> (saved with the Text styles mod, which this switches on for the project; \\<b> writes the tag itself).' },
-    description: { type: 'string', description: 'Longer text, shown only when the note is selected. Takes the same style tags as the title. A line starting with "- " is a bullet (indent for a list inside a list). If read_project says Markdown is on, headings (#), numbered lists, **bold**, *italic*, ~~strike~~, `code`, quotes, links and tables are drawn too.' },
+    description: { type: 'string', description: 'Longer text, shown only when the note is selected. Takes the same style tags as the title: <red>, <green>, <blue>, <b>, <i>, <hand>. A line starting with "- " is a bullet (indent for a list inside a list). If read_project says Markdown is on, headings (#), numbered lists, **bold**, *italic*, ~~strike~~, `code`, quotes, links and tables are drawn too.' },
     color: { type: 'string', enum: COLORS },
     size: { type: 'string', enum: SIZES },
     url: { type: 'string', description: 'Link followed when the note is clicked: a web address, or a mindview:// link to a note or section (clicking brings it into view). Empty string removes it.' },
@@ -44,7 +44,7 @@ const TOOLS = [
   { name: 'list_projects', description: 'List the Mindview projects (id, name, number of notes).', inputSchema: { type: 'object', properties: {} } },
   { name: 'read_project', description: 'Read a project as an indented outline of its notes (ids in brackets), with arrows and sections listed below. Notes placed by hand show their position; styled words show their tags, as write_notes takes them. A title or description you write replaces the old one with its styles, so keep the tags you want to keep. Give `note` to read one note in full with its branch, or `query` to list only the notes whose title, description or table contains the text.',
     inputSchema: { type: 'object', properties: { project: { type: 'string', description: 'Project id or name.' }, note: { type: 'string' }, query: { type: 'string' } }, required: ['project'] } },
-  { name: 'write_notes', description: 'Add new notes and/or change existing ones, several at once. A note with `id` is changed (only the fields given); a note without is added. Notes form a tree through `parent`; build a whole branch in one call by giving new notes a `ref` and using it as the `parent` of later ones.',
+  { name: 'write_notes', description: 'Add new notes and/or change existing ones, several at once. A note with `id` is changed (only the fields given); a note without is added. Notes form a tree through `parent`; build a whole branch in one call by giving new notes a `ref` and using it as the `parent` of later ones. Words in a title or description can be coloured and styled with tags in the text itself: <red>, <green>, <blue>, <b>, <i>, <hand>, each closed as in <red>late</red>. They work together with Markdown.',
     inputSchema: { type: 'object', properties: { project: { type: 'string' }, notes: { type: 'array', items: note, minItems: 1 } }, required: ['project', 'notes'] } },
   { name: 'arrange_notes', description: 'Lay notes out in a row (left to right), a column or a grid, in the order given, spaced by their real size so nothing overlaps. Example: the days of a month left to right, or as a calendar with layout grid and columns 7. The notes must all be top-level, or all sit under the same parent. What hangs under a note comes along. Layout "auto" hands notes under a parent back to the automatic tree layout.',
     inputSchema: { type: 'object', properties: { project: { type: 'string' }, notes: { type: 'array', items: { type: 'string' }, description: 'Note ids, in order.' }, section: { type: 'string', description: 'Instead of notes: all top-level notes of this section (id or label), in reading order.' }, layout: { type: 'string', enum: LAYOUTS }, columns: { type: 'number', description: 'Grid only: notes per line.' }, gap: { type: 'number', description: 'Space between notes, default 40.' }, x: { type: 'number', description: 'Left edge of the whole block: on the canvas, or from the parent\'s left edge. Left out: where the notes are now, or below their parent.' }, y: { type: 'number', description: 'Top edge of the whole block, likewise.' } }, required: ['project', 'layout'] } },
@@ -59,6 +59,8 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: { id: { type: 'string' } } } },
   { name: 'save_mod', description: 'Install or replace a mod (one JavaScript file with the @mindview-mod header) and switch it on. To change an earlier mod, read it with mod_guide and save the whole new source under the same id.',
     inputSchema: { type: 'object', properties: { source: { type: 'string', description: 'The complete mod file.' }, project: { type: 'string', description: 'Switch it on for this project only. Leave out to switch it on for all projects.' }, media: { type: 'array', description: 'Example pictures or GIFs for the mod page, saved in a folder named after the mod; list their names in the header "media".', items: { type: 'object', properties: { name: { type: 'string', description: 'File name, e.g. example.gif' }, base64: { type: 'string', description: 'The file content, base64-encoded (png, jpg, gif or webp).' }, path: { type: 'string', description: 'Or: the full path of a picture on this computer to copy.' } }, required: ['name'] } } }, required: ['source'] } },
+  { name: 'set_mod', description: 'Turn an installed mod on or off for one project, such as markdown. Other projects stay as they are, and nothing a mod stored in the notes is lost when it is off. mod_guide lists the installed mods; read_project says which are on.',
+    inputSchema: { type: 'object', properties: { id: { type: 'string', description: 'The id of the mod.' }, project: { type: 'string', description: 'Project id or name.' }, on: { type: 'boolean' } }, required: ['id', 'project', 'on'] } },
   { name: 'requests', description: 'Requests the user left for you inside Mindview (they pointed at something there and typed an instruction). Call it when they ask you to do their Mindview requests. Carry each one out with the other tools, then call this again with `done` to report what you did.',
     inputSchema: { type: 'object', properties: { done: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, summary: { type: 'string', description: 'One or two short sentences on what you did.' } }, required: ['id', 'summary'] } } } } },
   { name: 'screenshot', description: 'See how a project looks in Mindview, as a picture: the whole project, one section, or one note with its description open and the notes right under it. Use it to check your work after writing notes. It does not move what the user has on screen. Mindview must be open.',
@@ -205,11 +207,20 @@ function setStyles(n, key, text, runs) {
   else if (n.mod) { n.mod = { ...n.mod }; delete n.mod[STYLES]; if (!Object.keys(n.mod).length) delete n.mod; }
 }
 
+// the person's own switches (settings.mods) after a mod is turned on or off for one project
+function switchMod(prefs, { id, kind, project, on }) {
+  const m = { ...prefs, global: (prefs && prefs.global) || [], projects: { ...(prefs && prefs.projects) }, excluded: { ...(prefs && prefs.excluded) } };
+  const put = (k, yes) => { const l = (m[k][project] || []).filter(x => x !== id); if (yes) l.push(id); if (l.length || m[k][project]) m[k][project] = l; };
+  put('projects', on && kind !== 'content' && !m.global.includes(id));
+  put('excluded', !on && m.global.includes(id));
+  return m;
+}
+
 function modHeader(source) {
   const m = /^\s*\/\*\s*@mindview-mod\s*([\s\S]*?)\*\//.exec(source); if (!m) return null;
   try { const j = JSON.parse(m[1]); if (!/^[a-z0-9][a-z0-9-]{1,48}$/.test(j.id || '')) return null; return { id: j.id, name: String(j.name || j.id), kind: j.kind === 'content' ? 'content' : 'usage', description: String(j.description || ''), tags: (Array.isArray(j.tags) ? j.tags : []).map(String) }; } catch { return null; }
 }
-function makeOps(dataDir) {
+function makeOps(dataDir, livePrefs) { // livePrefs: the mod switches as the open app holds them; without it they are read from the settings file
   const dir = path.join(dataDir, 'projects');
   const file = id => path.join(dir, id + '.json');
   const list = () => {
@@ -292,7 +303,13 @@ function makeOps(dataDir) {
   const arrows = (d, only) => d.links.filter(L => L.kind === 'flow' && d.nodes[L.a] && d.nodes[L.b] && (!only || only.has(L.a) || only.has(L.b)))
     .map(L => `[${L.a}] ${first(d.nodes[L.a].text)} ${L.dir === 'both' ? '<->' : '->'} [${L.b}] ${first(d.nodes[L.b].text)}`);
 
-  const modPrefs = () => { try { return JSON.parse(fs.readFileSync(path.join(dataDir, 'settings.json'), 'utf8')).mods || {}; } catch { return {}; } };
+  const installed = () => { // id -> header; the person's own copy of a mod wins
+    const out = new Map();
+    for (const from of [path.join(dataDir, 'mcp', 'included-mods'), path.join(dataDir, 'mods')]) { let fl = []; try { fl = fs.readdirSync(from).filter(f => f.endsWith('.js')); } catch { /* none */ } for (const f of fl) { try { const m = modHeader(fs.readFileSync(path.join(from, f), 'utf8')); if (m) out.set(m.id, m); } catch { /* skip */ } } }
+    return out;
+  };
+  const isTheme = m => m.tags.some(t => t.toLowerCase() === 'theme');
+  const modPrefs = () => { if (livePrefs) return livePrefs() || {}; try { return JSON.parse(fs.readFileSync(path.join(dataDir, 'settings.json'), 'utf8')).mods || {}; } catch { return {}; } };
   const has = (l, mod) => Array.isArray(l) && l.includes(mod);
   const modOn = (id, d, mod) => { // as modsWanted in app.js
     const m = modPrefs();
@@ -330,7 +347,7 @@ function makeOps(dataDir) {
       }
       const out = outline(d, null, 0, []), ar = arrows(d);
       const secs = Object.values(d.sections || {}).map(s => `[${s.id}] ${s.label || '(no label)'}${s.parent && d.sections[s.parent] ? `  (inside: ${d.sections[s.parent].label || s.parent})` : ''}  link: ${linkTo(id, s.id)}`);
-      return { text: `Project "${d.name || id}" (id: ${id}), ${Object.keys(d.nodes).length} notes. Markdown is ${modOn(id, d, 'markdown') ? 'on' : 'off'}.\n` + (out.join('\n') || '(empty)') + (ar.length ? '\n\nArrows:\n' + ar.join('\n') : '') + (secs.length ? '\n\nSections:\n' + secs.join('\n') : '') };
+      return { text: `Project "${d.name || id}" (id: ${id}), ${Object.keys(d.nodes).length} notes. Markdown is ${modOn(id, d, 'markdown') ? 'on' : 'off'}. Mods on: ${[...installed().values()].filter(m => !isTheme(m) && modOn(id, d, m.id)).map(m => m.id).join(', ') || 'none'}.\n` + (out.join('\n') || '(empty)') + (ar.length ? '\n\nArrows:\n' + ar.join('\n') : '') + (secs.length ? '\n\nSections:\n' + secs.join('\n') : '') };
     },
     write_section({ project, id: sid, label, color, parent }) {
       const id = find(project), d = load(id);
@@ -442,7 +459,7 @@ function makeOps(dataDir) {
       }
       if (styled && !has((modPrefs().excluded || {})[id], STYLES) && !(d.requires || []).some(q => q && q.id === STYLES)) d.requires = [...(d.requires || []), { id: STYLES, name: 'Text styles', version: '2.2.0' }]; // the project now needs the mod: this switches it on here
       save(id, d);
-      return { text: done.map(f => f()).join('\n'), changed: id };
+      return { text: done.map(f => f()).join('\n') + (styled && !modOn(id, d, STYLES) ? '\nThe Text styles mod is off for this project, so the styles are saved but not shown. set_mod turns it on.' : ''), changed: id };
     },
     delete_notes({ project, ids }) {
       const id = find(project), d = load(id); let count = 0;
@@ -506,6 +523,26 @@ function makeOps(dataDir) {
       }
       return { text: `Saved the mod "${m.name}" (${m.id}) and switched it on ${pid ? 'for this project' : 'for all projects'}.`, mod: { id: m.id, project: pid } };
     },
+    set_mod({ id: mod, project, on }, live) {
+      if (typeof on !== 'boolean') throw fail('Give `on` as true or false.');
+      const pid = find(project), all = installed(), m = all.get(String(mod || ''));
+      if (!m) throw fail(`No mod "${mod}" is installed. Installed: ${[...all.values()].filter(x => !isTheme(x)).map(x => x.id).join(', ')}.`);
+      if (isTheme(m)) throw fail('That is a theme. The user chooses themes in Mindview.');
+      const d = load(pid), was = modOn(pid, d, m.id), text = `${m.name} (${m.id}) is ${was === on ? 'already ' : ''}${on ? 'on' : 'off'} for "${d.name || pid}".`;
+      if (was === on) return { text };
+      const mods = (d.mods || []).filter(x => x !== m.id), needs = (d.requires || []).filter(r => !r || r.id !== m.id); // a content mod is part of the project itself
+      if (on && m.kind === 'content') mods.push(m.id);
+      const before = JSON.stringify([d.mods || [], d.requires || []]);
+      if (mods.length) d.mods = mods; else delete d.mods;
+      if (needs.length) d.requires = needs; else delete d.requires;
+      const changed = JSON.stringify([d.mods || [], d.requires || []]) !== before; if (changed) save(pid, d);
+      const flip = { id: m.id, name: m.name, kind: m.kind, project: pid, on };
+      if (!live) { // Mindview is closed: the switch goes in the settings file
+        const sf = path.join(dataDir, 'settings.json'); let st = {}; try { st = JSON.parse(fs.readFileSync(sf, 'utf8')); } catch { /* new */ }
+        st.mods = switchMod(st.mods, flip); fs.writeFileSync(sf, JSON.stringify(st, null, 1));
+      }
+      return { text, flip, changed: changed ? pid : undefined };
+    },
     requests({ done }) {
       const f = path.join(dataDir, 'mcp', 'requests.json'); let list = []; try { list = JSON.parse(fs.readFileSync(f, 'utf8')); } catch { /* none */ }
       const finished = (done || []).filter(d => d && list.some(r => r.id === d.id));
@@ -529,13 +566,21 @@ function makeOps(dataDir) {
   return { call(tool, args, live) { if (!run[tool]) throw fail(`Unknown tool "${tool}".`); return run[tool](args || {}, live); } };
 }
 
-module.exports = { TOOLS, VERSION, makeOps };
+module.exports = { TOOLS, VERSION, makeOps, switchMod, answer };
+
+// what the app or makeOps gave back, as MCP content
+function answer(r) { return { content: [...(r.image ? [{ type: 'image', data: r.image, mimeType: 'image/png' }] : []), { type: 'text', text: r.text }], isError: !!r.error }; }
 
 /* ---------------- the stdio server ---------------- */
 
 if (require.main === module) {
   const dataDir = process.env.MINDVIEW_DATA || path.resolve(__dirname, '..');
-  const ops = makeOps(dataDir);
+  // An update of Mindview replaces this file while AI apps keep this process running: it then goes on with the new
+  // tools and tells the AI app, so nobody has to restart it to see them.
+  let now = { TOOLS, makeOps, answer }, ops = makeOps(dataDir);
+  fs.watchFile(__filename, { interval: 3000, persistent: false }, () => {
+    try { delete require.cache[__filename]; const next = require(__filename); if (!Array.isArray(next.TOOLS) || !next.makeOps || !next.answer) return; ops = next.makeOps(dataDir); now = next; send({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' }); } catch { /* half written: the next change brings it */ }
+  });
   // is Mindview open? then let it do the work, so what is on screen and what is on disk stay the same
   const viaApp = (tool, args) => new Promise(resolve => {
     let live; try { live = JSON.parse(fs.readFileSync(path.join(dataDir, 'mcp', 'live.json'), 'utf8')); } catch { return resolve(null); }
@@ -548,9 +593,9 @@ if (require.main === module) {
   async function callTool(name, args) {
     try {
       const live = await viaApp(name, args);
-      if (live) return { content: [...(live.image ? [{ type: 'image', data: live.image, mimeType: 'image/png' }] : []), { type: 'text', text: live.text }], isError: !!live.error };
+      if (live) return now.answer(live);
       const r = ops.call(name, args);
-      return { content: [{ type: 'text', text: r.offline || r.text }], isError: !!r.offline };
+      return now.answer({ text: r.offline || r.text, error: !!r.offline });
     } catch (e) { return { content: [{ type: 'text', text: e.expected ? e.message : 'Mindview could not do that: ' + e.message }], isError: true }; }
   }
   const send = msg => process.stdout.write(JSON.stringify(msg) + '\n');
@@ -558,10 +603,10 @@ if (require.main === module) {
   async function handle(m) {
     if (!m || m.jsonrpc !== '2.0' || typeof m.method !== 'string') return;
     const reply = result => { if (m.id !== undefined) send({ jsonrpc: '2.0', id: m.id, result }); };
-    if (m.method === 'initialize') return reply({ protocolVersion: PROTOCOLS.includes(m.params && m.params.protocolVersion) ? m.params.protocolVersion : PROTOCOLS[0], capabilities: { tools: {} }, serverInfo: { name: 'mindview', title: 'Mindview', version: VERSION },
+    if (m.method === 'initialize') return reply({ protocolVersion: PROTOCOLS.includes(m.params && m.params.protocolVersion) ? m.params.protocolVersion : PROTOCOLS[0], capabilities: { tools: { listChanged: true } }, serverInfo: { name: 'mindview', title: 'Mindview', version: VERSION },
       instructions: 'Mindview is a canvas of notes arranged as trees. Each note has a short title and an optional longer description. Read a project before changing it, and use the note ids shown in brackets.' });
     if (m.method === 'ping') return reply({});
-    if (m.method === 'tools/list') return reply({ tools: TOOLS });
+    if (m.method === 'tools/list') return reply({ tools: now.TOOLS });
     if (m.method === 'tools/call') return reply(await callTool(m.params && m.params.name, m.params && m.params.arguments));
     if (m.id !== undefined) send({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'Method not found: ' + m.method } });
   }
