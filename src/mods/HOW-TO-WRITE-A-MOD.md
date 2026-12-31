@@ -84,6 +84,7 @@ Usage:
 - `api.addElement(el)` add your own panel to the window
 - `api.on('open', doc => {})`, `api.on('render', () => {})`, `api.on('note', (el, note) => {})`, `api.on('body', (el, note) => {})` (the description panel's text block, when it shows a note), `api.on('select', id => {})`
 - `api.on('note', fn, { first: true })` (any event) runs before the other mods: for a mod that redraws a note's text, so that others can still dress it
+- `api.on('table', (note, act, row, column) => {})` a row or column was put in or taken out (`row`, `col`, `delrow`, `delcol`, `drop`), counted from 0: move along what you keep for a cell, in the note itself
 - `api.onCleanup(fn)` undo anything else you did; everything added through the toolkit is removed for you
 - `api.toast(text)`
 

@@ -9,6 +9,11 @@ const dataDir = process.env.MINDVIEW_DATA_DIR ? path.resolve(process.env.MINDVIE
   : app.isPackaged ? path.join(app.getPath('documents'), 'Mindview')
   : path.resolve(__dirname, '..');
 if (process.env.MINDVIEW_DATA_DIR || !app.isPackaged) app.setPath('userData', path.join(dataDir, '.electron')); // its own browser data, so it runs beside an installed Mindview
+// Started by mcp-server.js (drawClosed) while Mindview is closed, only to draw a picture for an AI app: it opens no window,
+// leaves updates, backups and settings alone, has browser data of its own (so Mindview can be opened meanwhile), and ends.
+const drawJob = (process.argv.find(a => a.startsWith('--mindview-draw=')) || '').slice('--mindview-draw='.length);
+const drawOnly = drawJob ? JSON.parse(fs.readFileSync(drawJob, 'utf8')) : null;
+if (drawOnly) { app.setPath('userData', drawOnly.userData); app.disableHardwareAcceleration(); }
 // One Mindview at a time per data folder: two copies would each save their own version of the same files and lose
 // each other's changes. Opening it again brings up the window that is already open.
 const firstCopy = app.requestSingleInstanceLock();
@@ -451,12 +456,7 @@ async function mcpLive(tool, args) {
     for (const d of r.requestsDone || []) await inPage(`aiRequestDone(${JSON.stringify(d.id)}, ${JSON.stringify(d.summary || 'Done.')})`);
     if (r.show) { await inPage(`(currentId === ${JSON.stringify(r.show.project)} || openProject(${JSON.stringify(r.show.project)})), focusNote(${JSON.stringify(r.show.note)})`); if (win.isMinimized()) win.restore(); win.focus(); }
   } catch (e) { console.error('mcp', e); }
-  if (r.shot) {
-    const s = await takeShot(r.shot), extra = [];
-    if (s.small) extra.push(`${s.small} note${s.small > 1 ? 's are' : ' is'} too small to read here, as in Mindview at this zoom: ask for a section or a note to see more`);
-    if (s.cut) extra.push(`${s.cut} note${s.cut > 1 ? 's run' : ' runs'} past the edge: a larger width or height, or a smaller zoom, shows more`);
-    return { text: `${r.text} Zoom ${s.zoom}.${extra.map(t => ' ' + t + '.').join('')}`, image: s.png };
-  }
+  if (r.shot) return mcp.shotAnswer(r.text, await takeShot(r.shot));
   return { text: r.text };
 }
 function startMcpBridge() {
@@ -716,8 +716,13 @@ ipcMain.on('app:build', e => { e.returnValue = BUILD; });
 ipcMain.handle('app:checkUpdate', () => checkUpdate());
 ipcMain.on('app:restart', () => { app.relaunch(); app.quit(); }); // the waiting update is put in place on the way out (will-quit)
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   if (!firstCopy) return;
+  if (drawOnly) {
+    let r; try { r = await takeShot(drawOnly.shot); } catch (e) { r = { error: e.message }; }
+    try { fs.writeFileSync(drawOnly.out, JSON.stringify(r)); } finally { app.exit(0); }
+    return;
+  }
   if (applyUpdate()) { app.relaunch(); app.exit(0); return; } // a waiting update: start again as the new version
   Menu.setApplicationMenu(null);
   try { fs.mkdirSync(dataDir, { recursive: true }); importPortableData(); } catch (e) { console.error('import failed', e); }
@@ -732,5 +737,5 @@ app.whenReady().then(() => {
   setInterval(lookForTest, 5000);
 });
 
-app.on('window-all-closed', () => app.quit());
-app.on('will-quit', () => { if (firstCopy) applyUpdate(); });
+app.on('window-all-closed', () => { if (!drawOnly) app.quit(); });
+app.on('will-quit', () => { if (firstCopy && !drawOnly) applyUpdate(); });

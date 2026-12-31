@@ -1,14 +1,15 @@
 /* Mindview MCP server.
    One file, no dependencies. Run by an AI app as:  <Mindview.exe> <this file>   with ELECTRON_RUN_AS_NODE=1
    It speaks MCP over stdin/stdout. When Mindview is open it hands each call to the app (so the canvas stays in step);
-   otherwise it works on the project files directly. The app also loads this file for the tools themselves. */
+   otherwise it works on the project files directly, and has Mindview draw a screenshot without opening (drawClosed).
+   It keeps itself equal to the installed app (syncWithApp), so an update counts even before Mindview is opened again. The app also loads this file for the tools themselves. */
 'use strict';
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
 const crypto = require('crypto');
 
-const VERSION = '1.4.0';
+const VERSION = '1.5.0';
 const COLORS = ['none', 'amber', 'red', 'pink', 'violet', 'blue', 'teal', 'green'];
 const SIZES = ['sm', 'md', 'lg'];
 const LAYOUTS = ['row', 'column', 'grid', 'auto'];
@@ -35,16 +36,16 @@ const note = {
       base64: { type: 'string', description: 'The picture file, base64-encoded (png, jpg, gif, webp, bmp, avif or svg).' },
       in: { type: 'string', enum: ['note', 'description'], description: 'Show it in the note on the canvas (default), or only with the description.' } } } },
     remove_images: { type: 'array', items: { type: 'string' }, description: 'Pictures to take off the note, by the names read_project gives, or ["all"]. Done before `images` are added.' },
-    table: { type: 'object', description: 'The table shown in the note; replaces the one there. No rows removes it. With Markdown on, cells may use **bold**, *italic*, ~~strike~~, `code` and links, and columns of numbers are aligned right.', properties: { rows: { type: 'array', items: { type: 'array', items: { type: 'string' } } }, header: { type: 'boolean', description: 'The first row is a header (default true).' } }, required: ['rows'] },
-    cells: { type: 'array', description: 'Change single cells of the table, leaving the rest as it is. Rows and columns count from 1, the header row included; one past the end adds a row or column.', items: { type: 'object', properties: { row: { type: 'number' }, column: { type: 'number' }, text: { type: 'string' } }, required: ['row', 'column', 'text'] } },
+    table: { type: 'object', description: 'The table shown in the note; replaces the one there. No rows removes it. Cells take the same style tags as the title (<red>, <green>, <blue>, <b>, <i>, <hand>). With Markdown on, cells may use **bold**, *italic*, ~~strike~~, `code` and links, and columns of numbers are aligned right.', properties: { rows: { type: 'array', items: { type: 'array', items: { type: 'string' } } }, header: { type: 'boolean', description: 'The first row is a header (default true).' } }, required: ['rows'] },
+    cells: { type: 'array', description: 'Change single cells of the table, leaving the rest as it is. Rows and columns count from 1, the header row included; one past the end adds a row or column.', items: { type: 'object', properties: { row: { type: 'number' }, column: { type: 'number' }, text: { type: 'string', description: 'Takes style tags too.' } }, required: ['row', 'column', 'text'] } },
     section: { type: 'string', description: 'Put the note in this section (its id or label). Empty string takes it out. A section frame wraps its notes by itself.' },
   },
 };
 const TOOLS = [
   { name: 'list_projects', description: 'List the Mindview projects (id, name, number of notes).', inputSchema: { type: 'object', properties: {} } },
-  { name: 'read_project', description: 'Read a project as an indented outline of its notes (ids in brackets), with arrows and sections listed below. Notes placed by hand show their position; styled words show their tags, as write_notes takes them. A title or description you write replaces the old one with its styles, so keep the tags you want to keep. Give `note` to read one note in full with its branch, or `query` to list only the notes whose title, description or table contains the text.',
+  { name: 'read_project', description: 'Read a project as an indented outline of its notes (ids in brackets), with arrows and sections listed below. Notes placed by hand show their position; styled words show their tags, as write_notes takes them. A title, description or cell you write replaces the old one with its styles, so keep the tags you want to keep. Give `note` to read one note in full with its branch, or `query` to list only the notes whose title, description or table contains the text.',
     inputSchema: { type: 'object', properties: { project: { type: 'string', description: 'Project id or name.' }, note: { type: 'string' }, query: { type: 'string' } }, required: ['project'] } },
-  { name: 'write_notes', description: 'Add new notes and/or change existing ones, several at once. A note with `id` is changed (only the fields given); a note without is added. Notes form a tree through `parent`; build a whole branch in one call by giving new notes a `ref` and using it as the `parent` of later ones. Words in a title or description can be coloured and styled with tags in the text itself: <red>, <green>, <blue>, <b>, <i>, <hand>, each closed as in <red>late</red>. They work together with Markdown.',
+  { name: 'write_notes', description: 'Add new notes and/or change existing ones, several at once. A note with `id` is changed (only the fields given); a note without is added. Notes form a tree through `parent`; build a whole branch in one call by giving new notes a `ref` and using it as the `parent` of later ones. Words in a title, a description or a table cell can be coloured and styled with tags in the text itself: <red>, <green>, <blue>, <b>, <i>, <hand>, each closed as in <red>late</red>. They work together with Markdown.',
     inputSchema: { type: 'object', properties: { project: { type: 'string' }, notes: { type: 'array', items: note, minItems: 1 } }, required: ['project', 'notes'] } },
   { name: 'arrange_notes', description: 'Lay notes out in a row (left to right), a column or a grid, in the order given, spaced by their real size so nothing overlaps. Example: the days of a month left to right, or as a calendar with layout grid and columns 7. The notes must all be top-level, or all sit under the same parent. What hangs under a note comes along. Layout "auto" hands notes under a parent back to the automatic tree layout.',
     inputSchema: { type: 'object', properties: { project: { type: 'string' }, notes: { type: 'array', items: { type: 'string' }, description: 'Note ids, in order.' }, section: { type: 'string', description: 'Instead of notes: all top-level notes of this section (id or label), in reading order.' }, layout: { type: 'string', enum: LAYOUTS }, columns: { type: 'number', description: 'Grid only: notes per line.' }, gap: { type: 'number', description: 'Space between notes, default 40.' }, x: { type: 'number', description: 'Left edge of the whole block: on the canvas, or from the parent\'s left edge. Left out: where the notes are now, or below their parent.' }, y: { type: 'number', description: 'Top edge of the whole block, likewise.' } }, required: ['project', 'layout'] } },
@@ -63,7 +64,7 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: { id: { type: 'string', description: 'The id of the mod.' }, project: { type: 'string', description: 'Project id or name.' }, on: { type: 'boolean' } }, required: ['id', 'project', 'on'] } },
   { name: 'requests', description: 'Requests the user left for you inside Mindview (they pointed at something there and typed an instruction). Call it when they ask you to do their Mindview requests. Carry each one out with the other tools, then call this again with `done` to report what you did.',
     inputSchema: { type: 'object', properties: { done: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, summary: { type: 'string', description: 'One or two short sentences on what you did.' } }, required: ['id', 'summary'] } } } } },
-  { name: 'screenshot', description: 'See how a project looks in Mindview, as a picture: the whole project, one section, or one note with its description open and the notes right under it. Use it to check your work after writing notes. It does not move what the user has on screen. Mindview must be open.',
+  { name: 'screenshot', description: 'See how a project looks in Mindview, as a picture: the whole project, one section, or one note with its description open and the notes right under it. Use it to check your work after writing notes. It does not move what the user has on screen, and works with Mindview closed too.',
     inputSchema: { type: 'object', properties: { project: { type: 'string', description: 'Project id or name.' }, note: { type: 'string', description: 'Note id.' }, section: { type: 'string', description: 'Section id or label.' }, zoom: { type: 'number', description: '1 is 100%. Left out: what fits.' }, width: { type: 'number', description: 'Pixels, default 1400.' }, height: { type: 'number', description: 'Pixels, default 900. Give more for a long description.' } }, required: ['project'] } },
   { name: 'show_note', description: 'Bring a note into view in the Mindview window (Mindview must be open).',
     inputSchema: { type: 'object', properties: { project: { type: 'string' }, note: { type: 'string' } }, required: ['project', 'note'] } },
@@ -180,9 +181,11 @@ function readTags(src) {
   put(src.slice(at));
   return { text, runs: runsOf(chars) };
 }
-// the styles of a title (t) or description (d), on the words they were put on even if the text changed since (as follow() in the mod)
+const cellKey = (r, c) => `c${r},${c}`; // a cell's styles, counted from 0
+const textOf = (n, key) => { const m = /^c(\d+),(\d+)$/.exec(key); return String((key === 't' ? n.text : key === 'd' ? n.body : m && hasTable(n) && (n.table.rows[m[1]] || [])[m[2]]) || ''); };
+// the styles of a title (t), description (d) or cell, on the words they were put on even if the text changed since (as follow() in the mod)
 function styleRuns(n, key) {
-  const text = String((key === 't' ? n.text : n.body) || ''), part = n.mod && n.mod[STYLES] && n.mod[STYLES][key];
+  const text = textOf(n, key), part = n.mod && n.mod[STYLES] && n.mod[STYLES][key];
   if (!part || typeof part.text !== 'string') return [];
   if (part.text === text) return runsOf(spread(text.length, part.runs));
   const o = part.text; let p = 0, q = 0; while (p < o.length && p < text.length && o[p] === text[p]) p++;
@@ -191,7 +194,7 @@ function styleRuns(n, key) {
   return runsOf(a.slice(0, p).concat(new Array(text.length - p - q).fill(p > 0 ? a[p - 1] : null), a.slice(o.length - q)));
 }
 function withTags(n, key, oneLine) { // the text with its tags, as write_notes takes it
-  const full = String((key === 't' ? n.text : n.body) || ''), text = oneLine ? first(full) : full, plain = t => t.replace(/\\?<\/?(b|i|hand|red|green|blue)>/g, '\\$&'); let out = '', at = 0;
+  const full = textOf(n, key), text = oneLine ? first(full) : full, plain = t => t.replace(/\\?<\/?(b|i|hand|red|green|blue)>/g, '\\$&'); let out = '', at = 0;
   for (const [s, e0, st] of styleRuns(n, key)) {
     const e = Math.min(e0, text.length); if (s >= e) continue;
     const names = [st.b && 'b', st.i && 'i', st.h && 'hand', TAGS[st.c] && st.c].filter(Boolean);
@@ -334,7 +337,7 @@ function makeOps(dataDir, livePrefs) { // livePrefs: the mod switches as the ope
         const at = placeOf(d, n); if (at) out.push(d.nodes[n.parentId] ? `Placed by hand: ${at.x},${at.y} from its parent's top-left corner` : `Position: ${at.x},${at.y}`);
         if (n.width) out.push('Width: ' + n.width);
         for (const [k, where] of [['images', 'the note'], ['bodyImages', 'the description']]) if ((n[k] || []).length) out.push(`Pictures in ${where}: ` + n[k].map(i => (/^data:/.test(i) ? '(inline picture)' : i)).join(', '));
-        if (hasTable(n)) out.push(`Table (${n.table.head ? 'row 1 is the header' : 'no header'}):\n` + n.table.rows.map((r, i) => `${i + 1} | ` + r.map(c => c.replace(/\n/g, ' / ')).join(' | ')).join('\n'));
+        if (hasTable(n)) out.push(`Table (${n.table.head ? 'row 1 is the header' : 'no header'}):\n` + n.table.rows.map((r, i) => `${i + 1} | ` + r.map((_, c) => withTags(n, cellKey(i, c)).replace(/\n/g, ' / ')).join(' | ')).join('\n'));
         if (n.body) out.push('Description:\n' + withTags(n, 'd'));
         const sub = outline(d, n.id, 0, []); if (sub.length) out.push('Notes under it:\n' + sub.join('\n'));
         const ar = arrows(d, new Set([n.id])); if (ar.length) out.push('Arrows:\n' + ar.join('\n'));
@@ -442,7 +445,12 @@ function makeOps(dataDir, livePrefs) { // livePrefs: the mod switches as the ope
           for (const k of ['images', 'bodyImages']) if (n[k]) { n[k] = n[k].filter(v => !all && !out.includes(v)); if (!n[k].length) delete n[k]; }
         }
         pictures[i].forEach((pic, q) => { const k = a.images[q].in === 'description' ? 'bodyImages' : 'images'; n[k] = [...(n[k] || []), saveImage(pic)]; });
-        if (a.table !== undefined) { const t = a.table && makeTable(a.table.rows, a.table.header); if (t) n.table = t; else delete n.table; }
+        const putCell = (y, x) => { const t = readTags(n.table.rows[y][x]); n.table.rows[y][x] = t.text; setStyles(n, cellKey(y, x), t.text, t.runs); styled = styled || !!t.runs.length; };
+        if (a.table !== undefined) {
+          const t = a.table && makeTable(a.table.rows, a.table.header); if (t) n.table = t; else delete n.table;
+          for (const k of Object.keys((n.mod && n.mod[STYLES]) || {})) if (/^c\d/.test(k)) setStyles(n, k, '', []);
+          if (t) t.rows.forEach((r, y) => r.forEach((_, x) => putCell(y, x)));
+        }
         for (const c of a.cells || []) {
           if (!hasTable(n)) throw fail(`[${n.id}] has no table. Give it one with \`table\`.`);
           const rows = n.table.rows, y = Math.round(Number(c.row)) - 1, x = Math.round(Number(c.column)) - 1;
@@ -450,6 +458,7 @@ function makeOps(dataDir, livePrefs) { // livePrefs: the mod switches as the ope
           if (y === rows.length) rows.push(rows[0].map(() => ''));
           if (x === rows[0].length) for (const r of rows) r.push('');
           rows[y][x] = c.text === undefined || c.text === null ? '' : String(c.text);
+          putCell(y, x);
         }
         if (a.x !== undefined || a.y !== undefined) { setPlace(d, n, a.x, a.y); dropPlans(d, [n.id]); }
         else if (!a.id && !n.parentId && n.section) { // a new note in a section, no place given: under what the section holds
@@ -457,7 +466,7 @@ function makeOps(dataDir, livePrefs) { // livePrefs: the mod switches as the ope
           n.x = Math.round(mates.length ? Math.min(...mates.map(m => m.o.x)) : s.x + 22); n.y = Math.round(mates.length ? Math.max(...mates.map(m => m.o.y + m.z.h)) + 40 : s.y + 44);
         }
       }
-      if (styled && !has((modPrefs().excluded || {})[id], STYLES) && !(d.requires || []).some(q => q && q.id === STYLES)) d.requires = [...(d.requires || []), { id: STYLES, name: 'Text styles', version: '2.2.0' }]; // the project now needs the mod: this switches it on here
+      if (styled && !has((modPrefs().excluded || {})[id], STYLES) && !(d.requires || []).some(q => q && q.id === STYLES)) d.requires = [...(d.requires || []), { id: STYLES, name: 'Text styles', version: '2.3.0' }]; // the project now needs the mod: this switches it on here
       save(id, d);
       return { text: done.map(f => f()).join('\n') + (styled && !modOn(id, d, STYLES) ? '\nThe Text styles mod is off for this project, so the styles are saved but not shown. set_mod turns it on.' : ''), changed: id };
     },
@@ -556,7 +565,7 @@ function makeOps(dataDir, livePrefs) { // livePrefs: the mod switches as the ope
       if (nid && section) throw fail('Give a note or a section, not both.');
       if (nid) need(d, nid);
       const sec = section ? secOf(d, section) : undefined, what = nid ? `"${first(d.nodes[nid].text) || '(untitled)'}" in "${d.name || id}"` : sec ? `the section "${d.sections[sec].label || '(no label)'}" in "${d.name || id}"` : `"${d.name || id}"`;
-      return { text: `This is ${what}.`, shot: { project: id, note: nid || undefined, section: sec, zoom: Number(zoom) > 0 ? Math.min(16, Math.max(0.12, Number(zoom))) : undefined, width: px(width, 1400), height: px(height, 900) }, offline: 'Mindview is not open, so it cannot be drawn. Open Mindview and try again.' };
+      return { text: `This is ${what}.`, shot: { project: id, note: nid || undefined, section: sec, zoom: Number(zoom) > 0 ? Math.min(16, Math.max(0.12, Number(zoom))) : undefined, width: px(width, 1400), height: px(height, 900) } };
     },
     show_note({ project, note: nid }) {
       const id = find(project), d = load(id); need(d, nid);
@@ -566,21 +575,71 @@ function makeOps(dataDir, livePrefs) { // livePrefs: the mod switches as the ope
   return { call(tool, args, live) { if (!run[tool]) throw fail(`Unknown tool "${tool}".`); return run[tool](args || {}, live); } };
 }
 
-module.exports = { TOOLS, VERSION, makeOps, switchMod, answer };
+module.exports = { TOOLS, VERSION, makeOps, switchMod, answer, shotAnswer, drawClosed };
 
 // what the app or makeOps gave back, as MCP content
 function answer(r) { return { content: [...(r.image ? [{ type: 'image', data: r.image, mimeType: 'image/png' }] : []), { type: 'text', text: r.text }], isError: !!r.error }; }
+
+// a taken picture ({ png, zoom, small, cut }, from takeShot in main.js) and what to say with it
+function shotAnswer(text, s) {
+  const extra = [];
+  if (s.small) extra.push(`${s.small} note${s.small > 1 ? 's are' : ' is'} too small to read here, as in Mindview at this zoom: ask for a section or a note to see more`);
+  if (s.cut) extra.push(`${s.cut} note${s.cut > 1 ? 's run' : ' runs'} past the edge: a larger width or height, or a smaller zoom, shows more`);
+  return { text: `${text} Zoom ${s.zoom}.${extra.map(t => ' ' + t + '.').join('')}`, image: s.png };
+}
+// Mindview is closed: start it only to draw this one picture. No window shows, it changes nothing, and it ends by itself (main.js, drawOnly).
+async function drawClosed(dataDir, shot) {
+  const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'mindview-')), job = path.join(dir, 'job.json'), out = path.join(dir, 'out.json');
+  try {
+    fs.writeFileSync(job, JSON.stringify({ shot, out, userData: path.join(dir, 'data') }));
+    const env = { ...process.env, MINDVIEW_DATA_DIR: dataDir }; delete env.ELECTRON_RUN_AS_NODE;
+    const args = [...(process.env.MINDVIEW_APP ? [process.env.MINDVIEW_APP] : []), '--mindview-draw=' + job]; // MINDVIEW_APP: for tests, the source folder
+    await new Promise((done, no) => {
+      const child = require('child_process').spawn(process.execPath, args, { env, stdio: 'ignore', windowsHide: true });
+      const timer = setTimeout(() => child.kill(), 40000);
+      child.on('error', e => { clearTimeout(timer); no(e); }); child.on('exit', () => { clearTimeout(timer); done(); });
+    });
+    let r = null; try { r = JSON.parse(fs.readFileSync(out, 'utf8')); } catch { /* it ended without a picture */ }
+    if (!r || r.error) throw new Error(r ? r.error : 'the picture could not be drawn.');
+    return r;
+  } finally { try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* the system clears its temporary folder */ } }
+}
 
 /* ---------------- the stdio server ---------------- */
 
 if (require.main === module) {
   const dataDir = process.env.MINDVIEW_DATA || path.resolve(__dirname, '..');
+  const send = msg => process.stdout.write(JSON.stringify(msg) + '\n');
+  // The app keeps this file, the mod guide and the included mods beside the data. An update put in place while Mindview
+  // closes would leave them old until it is opened, so they are brought in step here from the installed app itself.
+  process.noAsar = true; // app.asar is read as the plain file it is
+  const appFile = path.join(path.dirname(process.execPath), 'resources', 'app.asar');
+  function syncWithApp() {
+    if (!fs.existsSync(appFile)) return; // running from source
+    const buf = fs.readFileSync(appFile), base = 8 + buf.readUInt32LE(4), tree = JSON.parse(buf.toString('utf8', 16, 16 + buf.readUInt32LE(12)));
+    const src = tree.files.src.files, mods = src.mods.files, here = path.dirname(__filename);
+    const read = f => { const at = base + Number(f.offset); if (!(at + f.size <= buf.length)) throw new Error('app.asar is not complete'); return buf.subarray(at, at + f.size); };
+    const want = [[path.join(here, 'mod-guide.md'), mods['HOW-TO-WRITE-A-MOD.md']], ...Object.keys(mods).filter(f => f.endsWith('.js')).map(f => [path.join(here, 'included-mods', f), mods[f]]), [__filename, src['mcp-server.js']]].map(([to, f]) => [to, read(f)]);
+    fs.mkdirSync(path.join(here, 'included-mods'), { recursive: true });
+    for (const [to, data] of want) { let old = null; try { old = fs.readFileSync(to); } catch { /* new */ } if (!old || !old.equals(data)) { fs.writeFileSync(to + '.new', data); fs.renameSync(to + '.new', to); } }
+    for (const f of fs.readdirSync(path.join(here, 'included-mods'))) if (f.endsWith('.js') && !mods[f]) fs.rmSync(path.join(here, 'included-mods', f), { force: true });
+  }
   // An update of Mindview replaces this file while AI apps keep this process running: it then goes on with the new
   // tools and tells the AI app, so nobody has to restart it to see them.
-  let now = { TOOLS, makeOps, answer }, ops = makeOps(dataDir);
-  fs.watchFile(__filename, { interval: 3000, persistent: false }, () => {
-    try { delete require.cache[__filename]; const next = require(__filename); if (!Array.isArray(next.TOOLS) || !next.makeOps || !next.answer) return; ops = next.makeOps(dataDir); now = next; send({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' }); } catch { /* half written: the next change brings it */ }
-  });
+  let now = { TOOLS, makeOps, answer, shotAnswer, drawClosed }, ops = makeOps(dataDir), running = null;
+  function reload(tell) {
+    try {
+      const source = fs.readFileSync(__filename, 'utf8'); if (source === running) return;
+      delete require.cache[__filename]; const next = require(__filename);
+      if (!Array.isArray(next.TOOLS) || !next.makeOps || !next.answer || !next.shotAnswer || !next.drawClosed) return;
+      ops = next.makeOps(dataDir); now = next; running = source;
+      if (tell) send({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' });
+    } catch { /* half written: the next change brings it */ }
+  }
+  function step(tell, again) { try { syncWithApp(); } catch (e) { if (again) setTimeout(() => step(tell), 3000).unref(); else process.stderr.write('mindview: ' + e.message + '\n'); } reload(tell); }
+  step(false, true);
+  fs.watchFile(__filename, { interval: 3000, persistent: false }, () => reload(true));
+  fs.watchFile(appFile, { interval: 3000, persistent: false }, () => step(true, true));
   // is Mindview open? then let it do the work, so what is on screen and what is on disk stay the same
   const viaApp = (tool, args) => new Promise(resolve => {
     let live; try { live = JSON.parse(fs.readFileSync(path.join(dataDir, 'mcp', 'live.json'), 'utf8')); } catch { return resolve(null); }
@@ -595,10 +654,10 @@ if (require.main === module) {
       const live = await viaApp(name, args);
       if (live) return now.answer(live);
       const r = ops.call(name, args);
+      if (r.shot) return now.answer(now.shotAnswer(r.text, await now.drawClosed(dataDir, r.shot)));
       return now.answer({ text: r.offline || r.text, error: !!r.offline });
     } catch (e) { return { content: [{ type: 'text', text: e.expected ? e.message : 'Mindview could not do that: ' + e.message }], isError: true }; }
   }
-  const send = msg => process.stdout.write(JSON.stringify(msg) + '\n');
   const PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
   async function handle(m) {
     if (!m || m.jsonrpc !== '2.0' || typeof m.method !== 'string') return;

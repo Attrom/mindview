@@ -1501,12 +1501,13 @@ function editCellAt(id, x, y) {
   if (cell !== document.activeElement) editCell(id, cell.parentNode.rowIndex, cell.cellIndex, { x, y });
   return true;
 }
-function setTable(id, change) { // one undo step
+function setTable(id, change, what) { // one undo step
   const n = N(id); if (!n) return;
   checkpoint();
   const t = hasTable(n) ? { ...n.table, rows: n.table.rows.map(r => [...r]) } : { head: true, rows: [] };
   change(t);
   if (t.rows.length && t.rows[0].length) n.table = t; else delete n.table;
+  if (what && modLive.size) modEmit('table', n, ...what); // mods that keep something with a cell move it along
   render(); relayout(); scheduleSave();
 }
 function growTable(id, what) {
@@ -1536,7 +1537,7 @@ function tableAct(id, act, r, c) {
     else if (act === 'delcol') for (const row of t.rows) row.splice(c, 1);
     else if (act === 'head') t.head = !t.head;
     else if (act === 'drop') t.rows = [];
-  });
+  }, [act, r, c]);
   if (act === 'add') editCell(id, 0, 0); else if (act === 'row' || act === 'col') editCell(id, r, c);
 }
 // a block copied from a spreadsheet: cells between tabs, a cell with line breaks or quotes in it is quoted

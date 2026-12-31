@@ -2,13 +2,13 @@
 {
   "id": "text-style",
   "name": "Text styles",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "kind": "content",
   "description": "Select words in a note or its description to make them bold, italic, handwritten or coloured. Right-click a note to style all of it. Saved with the project.",
   "author": "Mindview",
   "tags": ["Text formatting", "Style"],
   "icon": "M4.5 16L10 4l5.500 12M6.600 11.500h6.800",
-  "about": "Make some words stand out: bold, italic, handwritten, or red, green or blue.\n\n- Edit a note's title (click it twice), or click into its description.\n- Select the words you want to change. A small bar appears above them.\n- Pick a style or a colour. Pick it again to take it off, or use × to clear everything.\n- Ctrl+B and Ctrl+I work too.\n\nTo style a whole note at once, right-click it and choose Bold, Italic, Handwritten or Text colour.\n\nAI apps connected to Mindview can use these styles too.\n\nThe styles are saved in the project, so people you share it with see them too (they are asked to add this mod).",
+  "about": "Make some words stand out: bold, italic, handwritten, or red, green or blue.\n\n- Edit a note's title (click it twice), or click into its description or a cell of its table.\n- Select the words you want to change. A small bar appears above them.\n- Pick a style or a colour. Pick it again to take it off, or use × to clear everything.\n- Ctrl+B and Ctrl+I work too.\n\nTo style a whole note at once, right-click it and choose Bold, Italic, Handwritten or Text colour.\n\nAI apps connected to Mindview can use these styles too.\n\nThe styles are saved in the project, so people you share it with see them too (they are asked to add this mod).",
   "media": ["select.gif", "result.png"]
 }
 */
@@ -16,7 +16,9 @@ Mindview.mod(api => {
   const COLORS = { red: '#e5675c', green: '#5fb878', blue: '#5b9df0' };
   const FONT = '"Segoe Print", "Bradley Hand", "Comic Sans MS", cursive';
   const KEYS = ['b', 'i', 'h', 'c'];
-  // data: { bold, italic, hand, color } for the whole note, plus t / d = { text, runs: [[start, end, {b, i, h, c}]] } for parts of the title / description
+  const CELL = /^c(\d+),(\d+)$/;
+  // data: { bold, italic, hand, color } for the whole note, plus t / d = { text, runs: [[start, end, {b, i, h, c}]] } for parts of the title / description,
+  // and 'c<row>,<column>' (from 0) likewise for a cell of the table
 
   // ---- runs <-> one style per character ----
   const expand = (len, runs) => { const a = new Array(len).fill(null); for (const [s, e, st] of runs || []) for (let i = Math.max(0, s); i < Math.min(len, e); i++) a[i] = st; return a; };
@@ -81,8 +83,26 @@ Mindview.mod(api => {
     if (!el.classList.contains('editing')) paint(t, note.text || '', partFor(note, 't', note.text || ''));
     const pb = el.querySelector(':scope > .pin-body > .pb-text'); // the description kept open in the note
     if (pb) paint(pb, pb.textContent, partFor(note, 'd', pb.textContent));
+    const table = el.querySelector(':scope > .tbl > table'); if (!table) return;
+    const cells = new Map(); for (const sp of table.querySelectorAll('.ts')) cells.set(sp.closest('td, th'), null); // styled before: cleared if no longer so
+    for (const k of Object.keys(s)) { const m = CELL.exec(k), cell = m && table.rows[m[1]] && table.rows[m[1]].cells[m[2]]; if (cell) cells.set(cell, k); }
+    for (const [cell, k] of cells) if (cell.contentEditable !== 'plaintext-only') paint(cell, cell.textContent, k && partFor(note, k, cell.textContent));
   }
   api.on('note', dress);
+  // rows and columns put in or taken out: the styles stay with their cells (part of the same undo step)
+  api.on('table', (note, act, r, c) => {
+    const s = api.data(note); if (!s) return;
+    const out = {};
+    for (const [k, v] of Object.entries(s)) {
+      const m = CELL.exec(k); if (!m) { out[k] = v; continue; }
+      let y = +m[1], x = +m[2];
+      if (act === 'drop' || (act === 'delrow' && y === r) || (act === 'delcol' && x === c)) continue;
+      if (act === 'row' && y >= r) y++; if (act === 'delrow' && y > r) y--;
+      if (act === 'col' && x >= c) x++; if (act === 'delcol' && x > c) x--;
+      out[`c${y},${x}`] = v;
+    }
+    note.mod = { ...note.mod, [api.id]: out };
+  });
   api.on('body', (el, note) => paint(el, el.textContent, partFor(note, 'd', el.textContent)));
   api.onCleanup(() => {
     for (const n of api.app.notes()) { const el = api.app.element(n.id); if (el) { dress(el, {}); const t = el.querySelector('.text'); if (t) paint(t, t.textContent, null); } }
@@ -127,13 +147,13 @@ Mindview.mod(api => {
   function here() {
     const sel = getSelection(); if (!sel.rangeCount || sel.isCollapsed) return null;
     const r = sel.getRangeAt(0), node = r.commonAncestorContainer, elm = node.nodeType === 1 ? node : node.parentElement;
-    const title = elm && elm.closest('.node.editing .text'), body = !title && elm && elm.closest('#note-body .nb-text');
-    const box = title || body; if (!box) return null;
-    const id = title ? title.closest('.node').dataset.id : api.app.selected;
+    const title = elm && elm.closest('.node.editing .text'), body = !title && elm && elm.closest('#note-body .nb-text'), cell = !title && !body && elm && elm.closest('.tbl [contenteditable="plaintext-only"]');
+    const box = title || body || cell; if (!box) return null;
+    const id = title || cell ? box.closest('.node').dataset.id : api.app.selected;
     const note = id && api.app.note(id); if (!note) return null;
     const off = (n, o) => { const x = document.createRange(); x.setStart(box, 0); x.setEnd(n, o); return x.toString().length; };
     const s = off(r.startContainer, r.startOffset), e = off(r.endContainer, r.endOffset);
-    return s < e ? { box, note, key: title ? 't' : 'd', s, e, rect: r.getBoundingClientRect() } : null;
+    return s < e ? { box, note, key: title ? 't' : cell ? `c${cell.parentNode.rowIndex},${cell.cellIndex}` : 'd', s, e, rect: r.getBoundingClientRect() } : null;
   }
   function select(box, s, e) {
     const at = i => { const w = document.createTreeWalker(box, NodeFilter.SHOW_TEXT); let n, left = i; while ((n = w.nextNode())) { if (left <= n.length) return [n, left]; left -= n.length; } return [box, box.childNodes.length]; };

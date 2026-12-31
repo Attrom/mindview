@@ -133,6 +133,8 @@ open a pull request and stop there.
   in `src/mcp-server.js` writes guessed positions plus `doc.toPlace`; the window replaces them by real sizes (`settlePlaces`).
 - The `textContent` of a title, description or cell on the page is always exactly the note's text. Lists (`putText`), the Markdown
   mod and the Text styles mod rely on it: signs that are not shown are hidden (`.tx-x`), never left out.
+- The AI tools work with Mindview closed: `mcp-server.js` then edits the files itself, takes its own newest version out of the installed
+  `app.asar`, and starts `Mindview.exe --mindview-draw=...` for a screenshot (no window, ends by itself). Keep new tools working that way.
 - The AI tool `screenshot` draws in a hidden window that cannot write: `src/preload.js` gives it only what reads. Keep it that way.
 - A project file may carry data from mods you do not know (`n.mod`, `doc.modData`). Always keep it.
 - To test the update check without touching a real install, set `MINDVIEW_UPDATE_URL` (a folder address serving
